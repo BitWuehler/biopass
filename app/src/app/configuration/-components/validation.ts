@@ -41,8 +41,8 @@ export const biopassConfigSchema = z.object({
     order: z.array(z.string()),
     ignore_services: z.array(z.string()),
     prompt_first_services: z.array(z.string()),
-    prompt_first_after_failure: z.boolean(),
-    fallback_on_wrong_password: z.boolean(),
+    prompt_first_after_failure_services: z.array(z.string()),
+    fallback_on_wrong_password_services: z.array(z.string()),
   }),
   methods: z.object({
     face: z

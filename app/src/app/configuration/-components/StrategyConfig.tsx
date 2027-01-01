@@ -15,7 +15,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { GripVertical, Zap } from "lucide-react";
+import { GripVertical, Monitor, Terminal, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useFormContext, useWatch } from "react-hook-form";
 
@@ -36,6 +36,23 @@ import { SectionTitle } from "./SectionTitle";
 
 const PAM_MANUAL_SETUP_GUIDE_URL =
   "https://github.com/phucvinh57/biopass/blob/main/docs/PAM.md";
+
+const LOGIN_GROUP = "@login";
+const CONSOLE_GROUP = "@console";
+const GROUP_TOKENS = new Set([LOGIN_GROUP, CONSOLE_GROUP]);
+
+function hasGroup(list: string[], group: string): boolean {
+  return list.includes(group) || list.includes("*");
+}
+
+function toggleGroup(
+  list: string[],
+  group: string,
+  enabled: boolean,
+): string[] {
+  const without = list.filter((item) => item !== group);
+  return enabled ? [...without, group] : without;
+}
 
 export function StrategyConfig() {
   const { setValue } = useFormContext<BiopassConfig>();
@@ -137,64 +154,205 @@ export function StrategyConfig() {
 
         <IgnoredServicesField ignoreServices={strategy.ignore_services} />
 
-        <PromptFirstServicesField
+        <PromptBehaviorGroup
+          idPrefix="login"
+          group={LOGIN_GROUP}
+          icon={<Monitor className="w-4 h-4 text-primary" />}
+          title="Login & Lock Screen Prompt"
+          subtitle="Applies to SDDM, KDE / kscreenlocker, GDM, LightDM, Hyprlock, Swaylock, etc."
+          waitDescription="Do not activate the camera immediately when the password field appears. Type your password to sign in, or press Enter with an empty field to start scanning."
+          retryDescription="When biometrics run first and fail, ask for your password first on the next retry (within 60s). Submit an empty password to scan again."
+          wrongPasswordDescription="When a non-empty password is incorrect, automatically fall back to biometric authentication."
           promptFirstServices={strategy.prompt_first_services}
+          retryServices={strategy.prompt_first_after_failure_services}
+          fallbackServices={strategy.fallback_on_wrong_password_services}
         />
 
-        <div className="flex items-center justify-between p-3 rounded-lg border border-border transition-all">
-          <div className="grid gap-0.5 pr-4">
-            <Label
-              htmlFor="prompt-first-after-failure"
-              className="text-sm font-medium flex items-center gap-2"
-            >
-              Password First After Failure
-            </Label>
-            <p className="text-xs text-muted-foreground max-w-120">
-              After a failed biometric scan, ask for your password first on the
-              next retry instead of immediately scanning again. Submit an empty
-              password to scan again.
-            </p>
-          </div>
-          <Switch
-            id="prompt-first-after-failure"
-            checked={strategy.prompt_first_after_failure}
-            onCheckedChange={(checked) =>
-              setValue(
-                "strategy.prompt_first_after_failure",
-                checked,
-                FIELD_UPDATE,
-              )
-            }
-          />
-        </div>
+        <PromptBehaviorGroup
+          idPrefix="console"
+          group={CONSOLE_GROUP}
+          icon={<Terminal className="w-4 h-4 text-primary" />}
+          title="Terminal & Console Prompt"
+          subtitle="Applies to sudo, su, login, run0, and doas in the terminal."
+          waitDescription="Prompt 'Password (press Enter for Biopass):' without starting the camera right away. Type your password, or just press Enter to start scanning."
+          retryDescription="When biometrics run first in the terminal and fail, ask for your password first on the next retry (within 60s)."
+          wrongPasswordDescription="When a non-empty password entered in the terminal is incorrect, automatically try biometric authentication."
+          promptFirstServices={strategy.prompt_first_services}
+          retryServices={strategy.prompt_first_after_failure_services}
+          fallbackServices={strategy.fallback_on_wrong_password_services}
+        />
 
-        <div className="flex items-center justify-between p-3 rounded-lg border border-border transition-all">
-          <div className="grid gap-0.5 pr-4">
-            <Label
-              htmlFor="fallback-on-wrong-password"
-              className="text-sm font-medium flex items-center gap-2"
-            >
-              Fallback to Biometrics on Wrong Password
-            </Label>
-            <p className="text-xs text-muted-foreground max-w-120">
-              When password-first is active and a non-empty password is
-              incorrect, automatically start biometric authentication instead of
-              failing right away.
-            </p>
-          </div>
-          <Switch
-            id="fallback-on-wrong-password"
-            checked={strategy.fallback_on_wrong_password}
-            onCheckedChange={(checked) =>
-              setValue(
-                "strategy.fallback_on_wrong_password",
-                checked,
-                FIELD_UPDATE,
-              )
-            }
-          />
-        </div>
+        <CustomPromptFirstServicesField
+          promptFirstServices={strategy.prompt_first_services}
+        />
       </div>
+    </div>
+  );
+}
+
+function PromptBehaviorGroup({
+  idPrefix,
+  group,
+  icon,
+  title,
+  subtitle,
+  waitDescription,
+  retryDescription,
+  wrongPasswordDescription,
+  promptFirstServices,
+  retryServices,
+  fallbackServices,
+}: {
+  idPrefix: string;
+  group: string;
+  icon: React.ReactNode;
+  title: string;
+  subtitle: string;
+  waitDescription: string;
+  retryDescription: string;
+  wrongPasswordDescription: string;
+  promptFirstServices: string[];
+  retryServices: string[];
+  fallbackServices: string[];
+}) {
+  const { setValue } = useFormContext<BiopassConfig>();
+  const waitForPassword = hasGroup(promptFirstServices, group);
+  const retryPasswordFirst = hasGroup(retryServices, group);
+  const fallbackOnWrongPw = hasGroup(fallbackServices, group);
+
+  return (
+    <div className="grid gap-3 p-4 rounded-lg border border-border bg-muted/20">
+      <div className="grid gap-0.5">
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          {icon}
+          <span>{title}</span>
+        </div>
+        <p className="text-xs text-muted-foreground">{subtitle}</p>
+      </div>
+
+      <div className="flex items-center justify-between p-3 rounded-lg border border-border bg-background/60">
+        <div className="grid gap-0.5 pr-4">
+          <Label
+            htmlFor={`${idPrefix}-prompt-first`}
+            className="text-sm font-medium"
+          >
+            Wait for Password Before Starting Camera
+          </Label>
+          <p className="text-xs text-muted-foreground">{waitDescription}</p>
+        </div>
+        <Switch
+          id={`${idPrefix}-prompt-first`}
+          checked={waitForPassword}
+          onCheckedChange={(checked) =>
+            setValue(
+              "strategy.prompt_first_services",
+              toggleGroup(promptFirstServices, group, checked),
+              FIELD_UPDATE,
+            )
+          }
+        />
+      </div>
+
+      <div className="flex items-center justify-between p-3 rounded-lg border border-border bg-background/60">
+        <div className="grid gap-0.5 pr-4">
+          <Label
+            htmlFor={`${idPrefix}-prompt-first-after-failure`}
+            className="text-sm font-medium"
+          >
+            Password First After Failure
+          </Label>
+          <p className="text-xs text-muted-foreground">{retryDescription}</p>
+        </div>
+        <Switch
+          id={`${idPrefix}-prompt-first-after-failure`}
+          checked={retryPasswordFirst}
+          onCheckedChange={(checked) =>
+            setValue(
+              "strategy.prompt_first_after_failure_services",
+              toggleGroup(retryServices, group, checked),
+              FIELD_UPDATE,
+            )
+          }
+        />
+      </div>
+
+      <div className="flex items-center justify-between p-3 rounded-lg border border-border bg-background/60">
+        <div className="grid gap-0.5 pr-4">
+          <Label
+            htmlFor={`${idPrefix}-fallback-wrong-pw`}
+            className="text-sm font-medium"
+          >
+            Fallback to Biometrics on Wrong Password
+          </Label>
+          <p className="text-xs text-muted-foreground">
+            {wrongPasswordDescription}
+          </p>
+        </div>
+        <Switch
+          id={`${idPrefix}-fallback-wrong-pw`}
+          checked={fallbackOnWrongPw}
+          onCheckedChange={(checked) =>
+            setValue(
+              "strategy.fallback_on_wrong_password_services",
+              toggleGroup(fallbackServices, group, checked),
+              FIELD_UPDATE,
+            )
+          }
+        />
+      </div>
+    </div>
+  );
+}
+
+function CustomPromptFirstServicesField({
+  promptFirstServices,
+}: {
+  promptFirstServices: string[];
+}) {
+  const { setValue } = useFormContext<BiopassConfig>();
+  const customOnly = promptFirstServices.filter((s) => !GROUP_TOKENS.has(s));
+  const [input, setInput] = useState("");
+
+  useEffect(() => {
+    setInput(customOnly.join(", "));
+  }, [customOnly.join(",")]);
+
+  return (
+    <div className="grid gap-2.5">
+      <Label
+        htmlFor="custom-prompt-first-services"
+        className="text-sm font-medium text-muted-foreground"
+      >
+        Additional Password-First PAM Services (optional)
+      </Label>
+      <Input
+        id="custom-prompt-first-services"
+        placeholder="e.g. polkit-1, vlock (or * for all)"
+        value={input}
+        onChange={(event) => {
+          const value = event.target.value;
+          const parsedCustom = parseIgnoredServicesInput(value).filter(
+            (s) => !GROUP_TOKENS.has(s),
+          );
+          setInput(value);
+          if (areServicesEqual(parsedCustom, customOnly)) {
+            return;
+          }
+          const preservedGroups = promptFirstServices.filter((s) =>
+            GROUP_TOKENS.has(s),
+          );
+          setValue(
+            "strategy.prompt_first_services",
+            [...preservedGroups, ...parsedCustom],
+            FIELD_UPDATE,
+          );
+        }}
+      />
+      <p className="text-xs text-muted-foreground">
+        Extra PAM service names (beyond Login &amp; Lock Screen and Terminal
+        &amp; Console) that should ask for a password before starting
+        biometrics.
+      </p>
     </div>
   );
 }
@@ -274,51 +432,6 @@ function IgnoredServicesField({
       <p className="text-xs text-muted-foreground">
         Comma-separated PAM service names to bypass Biopass. Example:{" "}
         <code>polkit-1</code>, <code>pkexec</code> or <code>sudo</code>.
-      </p>
-    </div>
-  );
-}
-
-function PromptFirstServicesField({
-  promptFirstServices,
-}: {
-  promptFirstServices: string[];
-}) {
-  const { setValue } = useFormContext<BiopassConfig>();
-  const [input, setInput] = useState("");
-
-  useEffect(() => {
-    setInput(promptFirstServices.join(", "));
-  }, [promptFirstServices]);
-
-  return (
-    <div className="grid gap-2.5">
-      <Label
-        htmlFor="prompt-first-services"
-        className="text-sm font-medium text-muted-foreground"
-      >
-        Password-First PAM Services (optional)
-      </Label>
-      <Input
-        id="prompt-first-services"
-        placeholder="e.g. sddm, kde, kscreenlocker (or * for all)"
-        value={input}
-        onChange={(event) => {
-          const value = event.target.value;
-          const parsed = parseIgnoredServicesInput(value);
-
-          setInput(value);
-          if (areServicesEqual(parsed, promptFirstServices)) {
-            return;
-          }
-
-          setValue("strategy.prompt_first_services", parsed, FIELD_UPDATE);
-        }}
-      />
-      <p className="text-xs text-muted-foreground">
-        Comma-separated PAM services where Biopass prompts for your password
-        before starting biometrics. Press Enter with an empty password to scan
-        immediately. Use <code>*</code> to apply to all services.
       </p>
     </div>
   );

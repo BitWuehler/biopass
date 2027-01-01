@@ -22,13 +22,16 @@ struct StrategyConfig {
   ExecutionMode execution_mode = ExecutionMode::Parallel;
   std::vector<MethodKind> order = {MethodKind::Face, MethodKind::Fingerprint};
   std::vector<std::string> ignore_services = {"polkit-1", "pkexec"};
-  // PAM services where Biopass asks for a password before starting biometrics
-  // (empty Enter starts biometrics immediately; "*" matches all services).
+  // PAM services/groups ("@login", "@console", "*", or exact names) where
+  // Biopass asks for a password before starting biometrics (empty Enter starts
+  // biometrics immediately).
   std::vector<std::string> prompt_first_services;
-  // After a failed biometric attempt, switch the next retry to password-first.
-  bool prompt_first_after_failure = false;
-  // When password-first receives a non-empty wrong password, fall back to biometrics.
-  bool fallback_on_wrong_password = false;
+  // PAM services/groups where a failed biometric attempt switches the next
+  // retry (within 60s) to password-first.
+  std::vector<std::string> prompt_first_after_failure_services;
+  // PAM services/groups where a non-empty wrong password automatically falls
+  // back to biometrics.
+  std::vector<std::string> fallback_on_wrong_password_services;
 };
 
 struct DetectionConfig {

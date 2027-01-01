@@ -13,8 +13,8 @@ export function makeConfig(
       order: ["face", "fingerprint"],
       ignore_services: ["polkit-1", "pkexec"],
       prompt_first_services: [],
-      prompt_first_after_failure: false,
-      fallback_on_wrong_password: false,
+      prompt_first_after_failure_services: [],
+      fallback_on_wrong_password_services: [],
     },
     methods: {
       face: {

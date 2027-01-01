@@ -407,14 +407,20 @@ export type StrategyConfig_Deserialize = {
 	order?: string[],
 	ignore_services?: string[],
 	/**
-	 *  PAM services where Biopass asks for a password before starting biometrics
-	 *  (empty Enter starts biometrics immediately; "*" matches all services).
+	 *  PAM services/groups ("@login", "@console", "*", or exact names) where
+	 *  Biopass asks for a password before starting biometrics.
 	 */
 	prompt_first_services?: string[],
-	/**  After a failed biometric attempt, ask for the password first on the next retry. */
-	prompt_first_after_failure?: boolean,
-	/**  When password-first receives a non-empty wrong password, fall back to biometrics. */
-	fallback_on_wrong_password?: boolean,
+	/**
+	 *  PAM services/groups where a failed biometric attempt switches the next
+	 *  retry (60s) to password-first.
+	 */
+	prompt_first_after_failure_services?: string[],
+	/**
+	 *  PAM services/groups where a non-empty wrong password automatically falls
+	 *  back to biometrics.
+	 */
+	fallback_on_wrong_password_services?: string[],
 };
 
 export type StrategyConfig_Serialize = {
@@ -423,14 +429,20 @@ export type StrategyConfig_Serialize = {
 	order: string[],
 	ignore_services: string[],
 	/**
-	 *  PAM services where Biopass asks for a password before starting biometrics
-	 *  (empty Enter starts biometrics immediately; "*" matches all services).
+	 *  PAM services/groups ("@login", "@console", "*", or exact names) where
+	 *  Biopass asks for a password before starting biometrics.
 	 */
 	prompt_first_services: string[],
-	/**  After a failed biometric attempt, ask for the password first on the next retry. */
-	prompt_first_after_failure: boolean,
-	/**  When password-first receives a non-empty wrong password, fall back to biometrics. */
-	fallback_on_wrong_password: boolean,
+	/**
+	 *  PAM services/groups where a failed biometric attempt switches the next
+	 *  retry (60s) to password-first.
+	 */
+	prompt_first_after_failure_services: string[],
+	/**
+	 *  PAM services/groups where a non-empty wrong password automatically falls
+	 *  back to biometrics.
+	 */
+	fallback_on_wrong_password_services: string[],
 };
 
 export type TestLoginResult = TestLoginResult_Serialize | TestLoginResult_Deserialize;

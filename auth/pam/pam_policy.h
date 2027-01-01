@@ -20,13 +20,67 @@ struct PamPolicy {
   bool fallback_on_wrong_password = false;
 };
 
+// Display managers and graphical screen lockers covered by the "@login" group.
+inline bool isLoginService(const std::string& service) {
+  static constexpr const char* kLoginServices[] = {
+      "sddm",
+      "sddm-autologin",
+      "kde",
+      "kscreenlocker",
+      "gdm-password",
+      "gdm-smartcard",
+      "lightdm",
+      "greetd",
+      "ly",
+      "swaylock",
+      "hyprlock",
+      "xscreensaver",
+      "cinnamon-screensaver",
+      "mate-screensaver",
+      "xfce4-screensaver",
+      "lxqt-lock",
+  };
+  for (const char* name : kLoginServices) {
+    if (service == name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Terminal / CLI authentication services covered by the "@console" group.
+inline bool isConsoleService(const std::string& service) {
+  static constexpr const char* kConsoleServices[] = {
+      "sudo", "sudo-i", "su", "su-l", "login", "run0", "doas",
+  };
+  for (const char* name : kConsoleServices) {
+    if (service == name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+inline bool serviceTokenMatches(const std::string& token, const std::string& service) {
+  if (token == "*") {
+    return true;
+  }
+  if (service.empty()) {
+    return false;
+  }
+  if (token == "@login") {
+    return isLoginService(service);
+  }
+  if (token == "@console") {
+    return isConsoleService(service);
+  }
+  return token == service;
+}
+
 inline bool serviceMatchesList(const std::vector<std::string>& services,
                                const std::string& service) {
   for (const auto& entry : services) {
-    if (entry == "*") {
-      return true;
-    }
-    if (!service.empty() && entry == service) {
+    if (serviceTokenMatches(entry, service)) {
       return true;
     }
   }
@@ -34,10 +88,11 @@ inline bool serviceMatchesList(const std::vector<std::string>& services,
 }
 
 // Matches "<key>" (all services), "<key>=*" (all services), or
-// "<key>=svc1,svc2" (only listed services).
+// "<key>=svc1,@login,@console" (only matching services/groups).
 inline bool pamArgMatchesService(int argc, const char** argv, const char* key,
                                  const char* service) {
   const size_t key_len = std::strlen(key);
+  const std::string svc = service != nullptr ? service : "";
   for (int i = 0; i < argc; ++i) {
     if (argv[i] == nullptr) {
       continue;
@@ -47,12 +102,10 @@ inline bool pamArgMatchesService(int argc, const char** argv, const char* key,
     }
     if (std::strncmp(argv[i], key, key_len) == 0 && argv[i][key_len] == '=') {
       const char* p = argv[i] + key_len + 1;
-      const size_t svc_len = service != nullptr ? std::strlen(service) : 0;
       while (*p != '\0') {
         const char* comma = std::strchr(p, ',');
         const size_t tok_len = comma != nullptr ? static_cast<size_t>(comma - p) : std::strlen(p);
-        if ((tok_len == 1 && p[0] == '*') ||
-            (svc_len > 0 && tok_len == svc_len && std::strncmp(p, service, svc_len) == 0)) {
+        if (tok_len > 0 && serviceTokenMatches(std::string(p, tok_len), svc)) {
           return true;
         }
         if (comma == nullptr) {

@@ -624,12 +624,14 @@ int runPamPolicy(const std::string& username, const std::string& service) {
     }
     const bool prompt_first =
         biopass::serviceMatchesList(config.strategy.prompt_first_services, service);
+    const bool prompt_first_after_failure =
+        biopass::serviceMatchesList(config.strategy.prompt_first_after_failure_services, service);
+    const bool fallback_on_wrong_password =
+        biopass::serviceMatchesList(config.strategy.fallback_on_wrong_password_services, service);
     std::cout << "SKIP=0\n"
               << "PROMPT_FIRST=" << (prompt_first ? "1" : "0") << "\n"
-              << "PROMPT_FIRST_AFTER_FAILURE="
-              << (config.strategy.prompt_first_after_failure ? "1" : "0") << "\n"
-              << "FALLBACK_ON_WRONG_PASSWORD="
-              << (config.strategy.fallback_on_wrong_password ? "1" : "0") << "\n"
+              << "PROMPT_FIRST_AFTER_FAILURE=" << (prompt_first_after_failure ? "1" : "0") << "\n"
+              << "FALLBACK_ON_WRONG_PASSWORD=" << (fallback_on_wrong_password ? "1" : "0") << "\n"
               << std::flush;
     return 0;
   } catch (...) {

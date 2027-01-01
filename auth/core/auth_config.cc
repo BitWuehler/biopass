@@ -66,6 +66,10 @@ void validateConfig(BiopassConfig& config) {
   strategy.order = normalizeOrder(strategy.order);
   strategy.ignore_services = dedupeServices(strategy.ignore_services);
   strategy.prompt_first_services = dedupeServices(strategy.prompt_first_services);
+  strategy.prompt_first_after_failure_services =
+      dedupeServices(strategy.prompt_first_after_failure_services);
+  strategy.fallback_on_wrong_password_services =
+      dedupeServices(strategy.fallback_on_wrong_password_services);
 
   FaceMethodConfig& face = config.methods.face;
   if (face.enable && !faceThresholdsValid(face)) {
@@ -150,28 +154,22 @@ void parseStrategy(const YAML::Node& s, StrategyConfig& out) {
       }
     }
   }
-  if (s["ignore_services"]) {
-    out.ignore_services.clear();
-    if (s["ignore_services"].IsSequence()) {
-      for (const auto& item : s["ignore_services"]) {
-        if (item.IsScalar()) {
-          out.ignore_services.push_back(item.as<std::string>());
+  auto readServiceList = [&](const char* key, std::vector<std::string>& dest) {
+    if (s[key]) {
+      dest.clear();
+      if (s[key].IsSequence()) {
+        for (const auto& item : s[key]) {
+          if (item.IsScalar()) {
+            dest.push_back(item.as<std::string>());
+          }
         }
       }
     }
-  }
-  if (s["prompt_first_services"]) {
-    out.prompt_first_services.clear();
-    if (s["prompt_first_services"].IsSequence()) {
-      for (const auto& item : s["prompt_first_services"]) {
-        if (item.IsScalar()) {
-          out.prompt_first_services.push_back(item.as<std::string>());
-        }
-      }
-    }
-  }
-  readStrictBool(s, "prompt_first_after_failure", out.prompt_first_after_failure);
-  readStrictBool(s, "fallback_on_wrong_password", out.fallback_on_wrong_password);
+  };
+  readServiceList("ignore_services", out.ignore_services);
+  readServiceList("prompt_first_services", out.prompt_first_services);
+  readServiceList("prompt_first_after_failure_services", out.prompt_first_after_failure_services);
+  readServiceList("fallback_on_wrong_password_services", out.fallback_on_wrong_password_services);
 }
 
 void parseAntiSpoofing(const YAML::Node& a, AntiSpoofingConfig& out) {

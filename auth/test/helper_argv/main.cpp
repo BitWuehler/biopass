@@ -62,11 +62,21 @@ int main() {
   expect(biopass::serviceMatchesList({"sddm", "kde"}, "kde"), "serviceMatchesList exact match");
   expect(!biopass::serviceMatchesList({"sddm", "kde"}, "sudo"), "serviceMatchesList rejects other");
   expect(biopass::serviceMatchesList({"*"}, "sudo"), "serviceMatchesList wildcard matches any");
+  expect(biopass::serviceMatchesList({"@login"}, "sddm") &&
+             biopass::serviceMatchesList({"@login"}, "kde") &&
+             !biopass::serviceMatchesList({"@login"}, "sudo"),
+         "serviceMatchesList expands @login group");
+  expect(biopass::serviceMatchesList({"@console"}, "sudo") &&
+             biopass::serviceMatchesList({"@console"}, "su") &&
+             !biopass::serviceMatchesList({"@console"}, "sddm"),
+         "serviceMatchesList expands @console group");
 
-  const char* argv_list[] = {"authtok", "prompt_first=sddm,kde", "fallback_on_wrong_password"};
+  const char* argv_list[] = {"authtok", "prompt_first=@login,sudo", "fallback_on_wrong_password"};
   expect(biopass::pamArgMatchesService(3, argv_list, "prompt_first", "kde"),
+         "pamArgMatchesService matches @login group");
+  expect(biopass::pamArgMatchesService(3, argv_list, "prompt_first", "sudo"),
          "pamArgMatchesService matches listed service");
-  expect(!biopass::pamArgMatchesService(3, argv_list, "prompt_first", "sudo"),
+  expect(!biopass::pamArgMatchesService(3, argv_list, "prompt_first", "su"),
          "pamArgMatchesService skips unlisted service");
   expect(biopass::pamArgMatchesService(3, argv_list, "fallback_on_wrong_password", "sudo"),
          "pamArgMatchesService matches bare flag");
