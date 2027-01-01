@@ -16,6 +16,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  ChevronDown,
   GripVertical,
   Monitor,
   ShieldCheck,
@@ -237,90 +238,123 @@ function PromptBehaviorGroup({
   fallbackServices: string[];
 }) {
   const { setValue } = useFormContext<BiopassConfig>();
+  const [open, setOpen] = useState(false);
   const waitForPassword = hasGroup(promptFirstServices, group);
   const retryPasswordFirst = hasGroup(retryServices, group);
   const fallbackOnWrongPw = hasGroup(fallbackServices, group);
 
+  const summaryParts = [
+    waitForPassword ? "Password first" : "Biometrics first",
+    ...(retryPasswordFirst ? ["Retry password"] : []),
+    ...(fallbackOnWrongPw ? ["Wrong-password fallback"] : []),
+  ];
+
   return (
-    <div className="grid gap-3 p-4 rounded-lg border border-border bg-muted/20">
-      <div className="grid gap-0.5">
-        <div className="flex items-center gap-2 text-sm font-semibold">
-          {icon}
-          <span>{title}</span>
-        </div>
-        <p className="text-xs text-muted-foreground">{subtitle}</p>
-      </div>
-
-      <div className="flex items-center justify-between p-3 rounded-lg border border-border bg-background/60">
-        <div className="grid gap-0.5 pr-4">
-          <Label
-            htmlFor={`${idPrefix}-prompt-first`}
-            className="text-sm font-medium"
-          >
-            Wait for Password Before Starting Camera
-          </Label>
-          <p className="text-xs text-muted-foreground">{waitDescription}</p>
-        </div>
-        <Switch
-          id={`${idPrefix}-prompt-first`}
-          checked={waitForPassword}
-          onCheckedChange={(checked) =>
-            setValue(
-              "strategy.prompt_first_services",
-              toggleGroup(promptFirstServices, group, checked),
-              FIELD_UPDATE,
-            )
-          }
-        />
-      </div>
-
-      <div className="flex items-center justify-between p-3 rounded-lg border border-border bg-background/60">
-        <div className="grid gap-0.5 pr-4">
-          <Label
-            htmlFor={`${idPrefix}-prompt-first-after-failure`}
-            className="text-sm font-medium"
-          >
-            Password First After Failure
-          </Label>
-          <p className="text-xs text-muted-foreground">{retryDescription}</p>
-        </div>
-        <Switch
-          id={`${idPrefix}-prompt-first-after-failure`}
-          checked={retryPasswordFirst}
-          onCheckedChange={(checked) =>
-            setValue(
-              "strategy.prompt_first_after_failure_services",
-              toggleGroup(retryServices, group, checked),
-              FIELD_UPDATE,
-            )
-          }
-        />
-      </div>
-
-      <div className="flex items-center justify-between p-3 rounded-lg border border-border bg-background/60">
-        <div className="grid gap-0.5 pr-4">
-          <Label
-            htmlFor={`${idPrefix}-fallback-wrong-pw`}
-            className="text-sm font-medium"
-          >
-            Fallback to Biometrics on Wrong Password
-          </Label>
+    <div className="rounded-lg border border-border bg-muted/30">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={`${idPrefix}-prompt-controls`}
+        onClick={() => setOpen(!open)}
+        className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-lg p-4 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      >
+        <div className="grid gap-0.5">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            {icon}
+            <span>{title}</span>
+          </div>
           <p className="text-xs text-muted-foreground">
-            {wrongPasswordDescription}
+            {summaryParts.join(" · ")}
           </p>
         </div>
-        <Switch
-          id={`${idPrefix}-fallback-wrong-pw`}
-          checked={fallbackOnWrongPw}
-          onCheckedChange={(checked) =>
-            setValue(
-              "strategy.fallback_on_wrong_password_services",
-              toggleGroup(fallbackServices, group, checked),
-              FIELD_UPDATE,
-            )
-          }
+        <ChevronDown
+          className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform ${
+            open ? "rotate-180" : ""
+          }`}
         />
-      </div>
+      </button>
+
+      {open && (
+        <div
+          id={`${idPrefix}-prompt-controls`}
+          className="grid gap-3 px-4 pb-4"
+        >
+          <p className="text-xs text-muted-foreground">{subtitle}</p>
+
+          <div className="flex items-center justify-between p-3 rounded-lg border border-border bg-background/60">
+            <div className="grid gap-0.5 pr-4">
+              <Label
+                htmlFor={`${idPrefix}-prompt-first`}
+                className="text-sm font-medium"
+              >
+                Wait for Password Before Starting Camera
+              </Label>
+              <p className="text-xs text-muted-foreground">{waitDescription}</p>
+            </div>
+            <Switch
+              id={`${idPrefix}-prompt-first`}
+              checked={waitForPassword}
+              onCheckedChange={(checked) =>
+                setValue(
+                  "strategy.prompt_first_services",
+                  toggleGroup(promptFirstServices, group, checked),
+                  FIELD_UPDATE,
+                )
+              }
+            />
+          </div>
+
+          <div className="flex items-center justify-between p-3 rounded-lg border border-border bg-background/60">
+            <div className="grid gap-0.5 pr-4">
+              <Label
+                htmlFor={`${idPrefix}-prompt-first-after-failure`}
+                className="text-sm font-medium"
+              >
+                Password First After Failure
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                {retryDescription}
+              </p>
+            </div>
+            <Switch
+              id={`${idPrefix}-prompt-first-after-failure`}
+              checked={retryPasswordFirst}
+              onCheckedChange={(checked) =>
+                setValue(
+                  "strategy.prompt_first_after_failure_services",
+                  toggleGroup(retryServices, group, checked),
+                  FIELD_UPDATE,
+                )
+              }
+            />
+          </div>
+
+          <div className="flex items-center justify-between p-3 rounded-lg border border-border bg-background/60">
+            <div className="grid gap-0.5 pr-4">
+              <Label
+                htmlFor={`${idPrefix}-fallback-wrong-pw`}
+                className="text-sm font-medium"
+              >
+                Fallback to Biometrics on Wrong Password
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                {wrongPasswordDescription}
+              </p>
+            </div>
+            <Switch
+              id={`${idPrefix}-fallback-wrong-pw`}
+              checked={fallbackOnWrongPw}
+              onCheckedChange={(checked) =>
+                setValue(
+                  "strategy.fallback_on_wrong_password_services",
+                  toggleGroup(fallbackServices, group, checked),
+                  FIELD_UPDATE,
+                )
+              }
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
