@@ -15,7 +15,13 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { GripVertical, Monitor, Terminal, Zap } from "lucide-react";
+import {
+  GripVertical,
+  Monitor,
+  ShieldCheck,
+  Terminal,
+  Zap,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { useFormContext, useWatch } from "react-hook-form";
 
@@ -39,7 +45,8 @@ const PAM_MANUAL_SETUP_GUIDE_URL =
 
 const LOGIN_GROUP = "@login";
 const CONSOLE_GROUP = "@console";
-const GROUP_TOKENS = new Set([LOGIN_GROUP, CONSOLE_GROUP]);
+const POLKIT_GROUP = "@polkit";
+const GROUP_TOKENS = new Set([LOGIN_GROUP, CONSOLE_GROUP, POLKIT_GROUP]);
 
 function hasGroup(list: string[], group: string): boolean {
   return list.includes(group) || list.includes("*");
@@ -177,6 +184,20 @@ export function StrategyConfig() {
           waitDescription="Prompt 'Password (press Enter for Biopass):' without starting the camera right away. Type your password, or just press Enter to start scanning."
           retryDescription="When biometrics run first in the terminal and fail, ask for your password first on the next retry (within 60s)."
           wrongPasswordDescription="When a non-empty password entered in the terminal is incorrect, automatically try biometric authentication."
+          promptFirstServices={strategy.prompt_first_services}
+          retryServices={strategy.prompt_first_after_failure_services}
+          fallbackServices={strategy.fallback_on_wrong_password_services}
+        />
+
+        <PromptBehaviorGroup
+          idPrefix="polkit"
+          group={POLKIT_GROUP}
+          icon={<ShieldCheck className="w-4 h-4 text-primary" />}
+          title="Admin & Polkit Dialogs"
+          subtitle="Applies to polkit-1 and pkexec GUI dialogs (only active when removed from Ignored PAM Services above)."
+          waitDescription="Show an info hint and wait for your password before activating the camera. Submit an empty password to scan."
+          retryDescription="When biometrics run first in a Polkit dialog and fail, ask for your password first on the next retry (within 60s)."
+          wrongPasswordDescription="When a non-empty password entered in a Polkit dialog is incorrect, automatically fall back to biometric authentication."
           promptFirstServices={strategy.prompt_first_services}
           retryServices={strategy.prompt_first_after_failure_services}
           fallbackServices={strategy.fallback_on_wrong_password_services}

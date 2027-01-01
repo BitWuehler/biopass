@@ -410,8 +410,8 @@ enum class PromptFirstOutcome {
 // is already populated). Non-empty input is returned in `typed_out` without
 // committing it to PAM_AUTHTOK yet, so the caller can decide whether to check
 // for wrong-password biometric fallback first.
-PromptFirstOutcome queryPromptFirst(pam_handle_t* pamh, const char* service, std::string& typed_out,
-                                    bool& already_in_pam) {
+PromptFirstOutcome queryPromptFirst(pam_handle_t* pamh, const char* service, bool quiet,
+                                    std::string& typed_out, bool& already_in_pam) {
   already_in_pam = false;
   const void* existing = nullptr;
   if (pam_get_item(pamh, PAM_AUTHTOK, &existing) == PAM_SUCCESS && existing != nullptr &&
@@ -428,6 +428,10 @@ PromptFirstOutcome queryPromptFirst(pam_handle_t* pamh, const char* service, std
   const struct pam_conv* conv = static_cast<const struct pam_conv*>(item);
   if (conv->conv == nullptr) {
     return PromptFirstOutcome::RunBiopass;
+  }
+
+  if (!quiet && service != nullptr && biopass::isPolkitService(service)) {
+    sendMessage(pamh, PAM_TEXT_INFO, "Press Enter with an empty password for Biopass.");
   }
 
   const bool show_enter_hint = service != nullptr && biopass::showEnterHintForService(service);
@@ -679,7 +683,7 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t* pamh, int flags, int argc, cons
       std::string typed;
       ScopedWipeString wipe_typed{typed};
       bool already_in_pam = false;
-      switch (queryPromptFirst(pamh, service, typed, already_in_pam)) {
+      switch (queryPromptFirst(pamh, service, quiet, typed, already_in_pam)) {
         case PromptFirstOutcome::ConvError:
           return PAM_CONV_ERR;
         case PromptFirstOutcome::RunBiopass:

@@ -61,11 +61,17 @@ inline bool isConsoleService(const std::string& service) {
   return false;
 }
 
+// Polkit / GUI privilege-escalation services covered by the "@polkit" group.
+inline bool isPolkitService(const std::string& service) {
+  return service == "polkit-1" || service == "pkexec";
+}
+
 // Services where showing the "(press Enter for Biopass)" hint directly inside
-// PAM_PROMPT_ECHO_OFF is helpful (console prompts, non-TTY sudo askpass, and
-// polkit dialogs). Graphical display managers keep the plain "Password: " label.
+// PAM_PROMPT_ECHO_OFF is helpful (console prompts and non-TTY sudo askpass).
+// Polkit agents (e.g. KDE's polkit agent) ignore custom Password prompt text
+// and display PAM_TEXT_INFO instead.
 inline bool showEnterHintForService(const std::string& service) {
-  return isConsoleService(service) || service == "polkit-1" || service == "pkexec";
+  return isConsoleService(service);
 }
 
 inline bool serviceTokenMatches(const std::string& token, const std::string& service) {
@@ -80,6 +86,9 @@ inline bool serviceTokenMatches(const std::string& token, const std::string& ser
   }
   if (token == "@console") {
     return isConsoleService(service);
+  }
+  if (token == "@polkit") {
+    return isPolkitService(service);
   }
   return token == service;
 }
