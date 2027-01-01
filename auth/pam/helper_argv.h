@@ -22,4 +22,17 @@ inline std::vector<std::string> buildHelperArgv(const char* username, const char
   return args;
 }
 
+inline std::vector<std::string> buildPolicyArgv(const char* username, const char* service) {
+  std::vector<std::string> args{"biopass-helper", "pam-policy",
+                                std::string("--username=") + username};
+  if (service != nullptr && service[0] != '\0') {
+    args.push_back(std::string("--service=") + service);
+  }
+  return args;
+}
+
+inline std::vector<std::string> buildCheckPasswordArgv(const char* username) {
+  return {"biopass-helper", "check-password", std::string("--username=") + username};
+}
+
 }  // namespace biopass

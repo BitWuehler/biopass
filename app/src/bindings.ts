@@ -406,6 +406,15 @@ export type StrategyConfig_Deserialize = {
 	execution_mode?: ExecutionMode,
 	order?: string[],
 	ignore_services?: string[],
+	/**
+	 *  PAM services where Biopass asks for a password before starting biometrics
+	 *  (empty Enter starts biometrics immediately; "*" matches all services).
+	 */
+	prompt_first_services?: string[],
+	/**  After a failed biometric attempt, ask for the password first on the next retry. */
+	prompt_first_after_failure?: boolean,
+	/**  When password-first receives a non-empty wrong password, fall back to biometrics. */
+	fallback_on_wrong_password?: boolean,
 };
 
 export type StrategyConfig_Serialize = {
@@ -413,6 +422,15 @@ export type StrategyConfig_Serialize = {
 	execution_mode: ExecutionMode,
 	order: string[],
 	ignore_services: string[],
+	/**
+	 *  PAM services where Biopass asks for a password before starting biometrics
+	 *  (empty Enter starts biometrics immediately; "*" matches all services).
+	 */
+	prompt_first_services: string[],
+	/**  After a failed biometric attempt, ask for the password first on the next retry. */
+	prompt_first_after_failure: boolean,
+	/**  When password-first receives a non-empty wrong password, fall back to biometrics. */
+	fallback_on_wrong_password: boolean,
 };
 
 export type TestLoginResult = TestLoginResult_Serialize | TestLoginResult_Deserialize;

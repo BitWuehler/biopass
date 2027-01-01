@@ -37,6 +37,7 @@
 #include "image_io.h"
 #include "ir_camera_as.h"
 #include "keyring_services.h"
+#include "pam_policy.h"
 #include "passwd_entry.h"
 #include "sealed_file.h"
 #include "sealed_store.h"
@@ -584,6 +585,96 @@ int testLogin() {
   return biopass::exitCode(biopass::HelperExit::AuthErr);
 }
 
+// Fast, non-camera policy query for libbiopass_pam.so. Writes KEY=VALUE lines
+// to stdout and silences stderr/logs so PAM callers never see stray output.
+int runPamPolicy(const std::string& username, const std::string& service) {
+  spdlog::set_default_logger(std::make_shared<spdlog::logger>("biopass"));
+  spdlog::set_level(spdlog::level::off);
+  const int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
+  if (devnull >= 0) {
+    dup2(devnull, STDERR_FILENO);
+    if (devnull > STDERR_FILENO) {
+      close(devnull);
+    }
+  }
+  if (username.empty()) {
+    std::cout << "SKIP=1\n" << std::flush;
+    return 0;
+  }
+  if (geteuid() == 0 && setgroups(0, nullptr) != 0) {
+    return 1;
+  }
+  try {
+    const biopass::UserData data = biopass::UserData::load(username);
+    const std::optional<biopass::BiopassConfig> loaded =
+        data.store ? biopass::readConfig(*data.store) : std::nullopt;
+    if (!loaded) {
+      std::cout << "SKIP=1\n" << std::flush;
+      return 0;
+    }
+    const biopass::BiopassConfig& config = *loaded;
+    const bool ignored_service =
+        !service.empty() &&
+        std::find(config.strategy.ignore_services.begin(), config.strategy.ignore_services.end(),
+                  service) != config.strategy.ignore_services.end();
+    const bool any_method = config.methods.face.enable || config.methods.fingerprint.enable;
+    if (ignored_service || !any_method) {
+      std::cout << "SKIP=1\n" << std::flush;
+      return 0;
+    }
+    const bool prompt_first =
+        biopass::serviceMatchesList(config.strategy.prompt_first_services, service);
+    std::cout << "SKIP=0\n"
+              << "PROMPT_FIRST=" << (prompt_first ? "1" : "0") << "\n"
+              << "PROMPT_FIRST_AFTER_FAILURE="
+              << (config.strategy.prompt_first_after_failure ? "1" : "0") << "\n"
+              << "FALLBACK_ON_WRONG_PASSWORD="
+              << (config.strategy.fallback_on_wrong_password ? "1" : "0") << "\n"
+              << std::flush;
+    return 0;
+  } catch (...) {
+    return 1;
+  }
+}
+
+// Checks a password provided on stdin against the local shadow entry when
+// running as root. Never grants authentication: returns kPasswordMismatchExit
+// ONLY on confirmed local mismatch so PAM can trigger opt-in biometric
+// fallback; all other outcomes return kPasswordPassToPamExit so pam_unix
+// (or LDAP/SSSD) handles the password normally.
+int runCheckPassword(const std::string& username) {
+  spdlog::set_default_logger(std::make_shared<spdlog::logger>("biopass"));
+  spdlog::set_level(spdlog::level::off);
+  prctl(PR_SET_DUMPABLE, 0);
+  const struct rlimit no_core = {0, 0};
+  setrlimit(RLIMIT_CORE, &no_core);
+  const int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
+  if (devnull >= 0) {
+    dup2(devnull, STDOUT_FILENO);
+    dup2(devnull, STDERR_FILENO);
+    if (devnull > STDERR_FILENO) {
+      close(devnull);
+    }
+  }
+  if (username.empty() || geteuid() != 0) {
+    return biopass::kPasswordPassToPamExit;
+  }
+  char buf[biopass::kMaxAuthtokLen + 2];
+  const ssize_t n = biopass::readAuthtok(STDIN_FILENO, buf, sizeof(buf));
+  int code = biopass::kPasswordPassToPamExit;
+  if (n > 0) {
+    try {
+      if (biopass::verifyLocalPassword(username, buf) == biopass::PasswordCheck::Mismatch) {
+        code = biopass::kPasswordMismatchExit;
+      }
+    } catch (...) {
+      code = biopass::kPasswordPassToPamExit;
+    }
+  }
+  explicit_bzero(buf, sizeof(buf));
+  return code;
+}
+
 int main(int argc, char** argv) {
   const auto kill_deadline =
       std::chrono::steady_clock::now() + biopass::kHelperTimeout - biopass::kTeardownMargin;
@@ -610,6 +701,18 @@ int main(int argc, char** argv) {
   auto test_login_cmd = app.add_subcommand(
       "test-login", "Try the calling user's saved face login once; status lines go to stdout");
 
+  std::string policyUsername;
+  std::string policyService;
+  auto pam_policy_cmd = app.add_subcommand(
+      "pam-policy", "Print PAM prompt-first / fallback policy for a user and service");
+  pam_policy_cmd->add_option("--username,-u", policyUsername, "Username")->required();
+  pam_policy_cmd->add_option("--service,-s", policyService, "PAM service name");
+
+  std::string checkPwUsername;
+  auto check_pw_cmd = app.add_subcommand(
+      "check-password", "Verify stdin password against local shadow for wrong-password fallback");
+  check_pw_cmd->add_option("--username,-u", checkPwUsername, "Username")->required();
+
   std::string username;
   std::string pamService;
   int statusFd = -1;
@@ -628,7 +731,9 @@ int main(int argc, char** argv) {
     // CLI11 exits 0 for --help/--version, which the PAM module would read as
     // success, so every parse stop is an error here. Text goes to stderr,
     // never stdout, and the auth path prints nothing.
-    const bool authMode = argc > 1 && std::string(argv[1]) == "auth";
+    const bool authMode =
+        argc > 1 && (std::string(argv[1]) == "auth" || std::string(argv[1]) == "pam-policy" ||
+                     std::string(argv[1]) == "check-password");
     if (!authMode) {
       app.exit(e, std::cerr, std::cerr);
     }
@@ -642,6 +747,14 @@ int main(int argc, char** argv) {
 
   if (app.got_subcommand(test_login_cmd)) {
     return testLogin();
+  }
+
+  if (app.got_subcommand(pam_policy_cmd)) {
+    return runPamPolicy(policyUsername, policyService);
+  }
+
+  if (app.got_subcommand(check_pw_cmd)) {
+    return runCheckPassword(checkPwUsername);
   }
 
   if (app.got_subcommand(auth_cmd)) {

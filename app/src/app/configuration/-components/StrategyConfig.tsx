@@ -136,6 +136,64 @@ export function StrategyConfig() {
         )}
 
         <IgnoredServicesField ignoreServices={strategy.ignore_services} />
+
+        <PromptFirstServicesField
+          promptFirstServices={strategy.prompt_first_services}
+        />
+
+        <div className="flex items-center justify-between p-3 rounded-lg border border-border transition-all">
+          <div className="grid gap-0.5 pr-4">
+            <Label
+              htmlFor="prompt-first-after-failure"
+              className="text-sm font-medium flex items-center gap-2"
+            >
+              Password First After Failure
+            </Label>
+            <p className="text-xs text-muted-foreground max-w-120">
+              After a failed biometric scan, ask for your password first on the
+              next retry instead of immediately scanning again. Submit an empty
+              password to scan again.
+            </p>
+          </div>
+          <Switch
+            id="prompt-first-after-failure"
+            checked={strategy.prompt_first_after_failure}
+            onCheckedChange={(checked) =>
+              setValue(
+                "strategy.prompt_first_after_failure",
+                checked,
+                FIELD_UPDATE,
+              )
+            }
+          />
+        </div>
+
+        <div className="flex items-center justify-between p-3 rounded-lg border border-border transition-all">
+          <div className="grid gap-0.5 pr-4">
+            <Label
+              htmlFor="fallback-on-wrong-password"
+              className="text-sm font-medium flex items-center gap-2"
+            >
+              Fallback to Biometrics on Wrong Password
+            </Label>
+            <p className="text-xs text-muted-foreground max-w-120">
+              When password-first is active and a non-empty password is
+              incorrect, automatically start biometric authentication instead of
+              failing right away.
+            </p>
+          </div>
+          <Switch
+            id="fallback-on-wrong-password"
+            checked={strategy.fallback_on_wrong_password}
+            onCheckedChange={(checked) =>
+              setValue(
+                "strategy.fallback_on_wrong_password",
+                checked,
+                FIELD_UPDATE,
+              )
+            }
+          />
+        </div>
       </div>
     </div>
   );
@@ -216,6 +274,51 @@ function IgnoredServicesField({
       <p className="text-xs text-muted-foreground">
         Comma-separated PAM service names to bypass Biopass. Example:{" "}
         <code>polkit-1</code>, <code>pkexec</code> or <code>sudo</code>.
+      </p>
+    </div>
+  );
+}
+
+function PromptFirstServicesField({
+  promptFirstServices,
+}: {
+  promptFirstServices: string[];
+}) {
+  const { setValue } = useFormContext<BiopassConfig>();
+  const [input, setInput] = useState("");
+
+  useEffect(() => {
+    setInput(promptFirstServices.join(", "));
+  }, [promptFirstServices]);
+
+  return (
+    <div className="grid gap-2.5">
+      <Label
+        htmlFor="prompt-first-services"
+        className="text-sm font-medium text-muted-foreground"
+      >
+        Password-First PAM Services (optional)
+      </Label>
+      <Input
+        id="prompt-first-services"
+        placeholder="e.g. sddm, kde, kscreenlocker (or * for all)"
+        value={input}
+        onChange={(event) => {
+          const value = event.target.value;
+          const parsed = parseIgnoredServicesInput(value);
+
+          setInput(value);
+          if (areServicesEqual(parsed, promptFirstServices)) {
+            return;
+          }
+
+          setValue("strategy.prompt_first_services", parsed, FIELD_UPDATE);
+        }}
+      />
+      <p className="text-xs text-muted-foreground">
+        Comma-separated PAM services where Biopass prompts for your password
+        before starting biometrics. Press Enter with an empty password to scan
+        immediately. Use <code>*</code> to apply to all services.
       </p>
     </div>
   );

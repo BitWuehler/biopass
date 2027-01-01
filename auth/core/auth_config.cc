@@ -65,6 +65,7 @@ void validateConfig(BiopassConfig& config) {
   StrategyConfig& strategy = config.strategy;
   strategy.order = normalizeOrder(strategy.order);
   strategy.ignore_services = dedupeServices(strategy.ignore_services);
+  strategy.prompt_first_services = dedupeServices(strategy.prompt_first_services);
 
   FaceMethodConfig& face = config.methods.face;
   if (face.enable && !faceThresholdsValid(face)) {
@@ -159,6 +160,18 @@ void parseStrategy(const YAML::Node& s, StrategyConfig& out) {
       }
     }
   }
+  if (s["prompt_first_services"]) {
+    out.prompt_first_services.clear();
+    if (s["prompt_first_services"].IsSequence()) {
+      for (const auto& item : s["prompt_first_services"]) {
+        if (item.IsScalar()) {
+          out.prompt_first_services.push_back(item.as<std::string>());
+        }
+      }
+    }
+  }
+  readStrictBool(s, "prompt_first_after_failure", out.prompt_first_after_failure);
+  readStrictBool(s, "fallback_on_wrong_password", out.fallback_on_wrong_password);
 }
 
 void parseAntiSpoofing(const YAML::Node& a, AntiSpoofingConfig& out) {

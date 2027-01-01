@@ -38,6 +38,12 @@ void expectSameConfig(const BiopassConfig& a, const BiopassConfig& b, const std:
   field(a.strategy.execution_mode == b.strategy.execution_mode, "strategy.execution_mode");
   field(a.strategy.order == b.strategy.order, "strategy.order");
   field(a.strategy.ignore_services == b.strategy.ignore_services, "strategy.ignore_services");
+  field(a.strategy.prompt_first_services == b.strategy.prompt_first_services,
+        "strategy.prompt_first_services");
+  field(a.strategy.prompt_first_after_failure == b.strategy.prompt_first_after_failure,
+        "strategy.prompt_first_after_failure");
+  field(a.strategy.fallback_on_wrong_password == b.strategy.fallback_on_wrong_password,
+        "strategy.fallback_on_wrong_password");
 
   const auto& fa = a.methods.face;
   const auto& fb = b.methods.face;

@@ -19,6 +19,13 @@ pub struct StrategyConfig {
     pub execution_mode: ExecutionMode,
     pub order: Vec<String>,
     pub ignore_services: Vec<String>,
+    /// PAM services where Biopass asks for a password before starting biometrics
+    /// (empty Enter starts biometrics immediately; "*" matches all services).
+    pub prompt_first_services: Vec<String>,
+    /// After a failed biometric attempt, ask for the password first on the next retry.
+    pub prompt_first_after_failure: bool,
+    /// When password-first receives a non-empty wrong password, fall back to biometrics.
+    pub fallback_on_wrong_password: bool,
 }
 
 /// Saved as "sequential" or "parallel". Any other string loads as Parallel,
@@ -158,6 +165,9 @@ fn get_default_config() -> BiopassConfig {
             execution_mode: ExecutionMode::Parallel,
             order: vec!["face".to_string(), "fingerprint".to_string()],
             ignore_services: default_ignored_services(),
+            prompt_first_services: Vec::new(),
+            prompt_first_after_failure: false,
+            fallback_on_wrong_password: false,
         },
         methods: MethodsConfig {
             face: FaceMethodConfig {

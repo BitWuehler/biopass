@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "helper_argv.h"
+#include "pam_policy.h"
 
 namespace {
 
@@ -43,6 +44,34 @@ int main() {
                         "--service=--help"},
            std::string("hostile name '") + name + "' stays one argument");
   }
+
+  expect(biopass::buildPolicyArgv("alice", "sddm") ==
+             Args{"biopass-helper", "pam-policy", "--username=alice", "--service=sddm"},
+         "pam-policy argv");
+  expect(biopass::buildCheckPasswordArgv("alice") ==
+             Args{"biopass-helper", "check-password", "--username=alice"},
+         "check-password argv");
+
+  const biopass::PamPolicy parsed = biopass::parsePamPolicyOutput(
+      "SKIP=0\nPROMPT_FIRST=1\nPROMPT_FIRST_AFTER_FAILURE=1\nFALLBACK_ON_WRONG_PASSWORD=1\n");
+  expect(!parsed.skip && parsed.prompt_first && parsed.prompt_first_after_failure &&
+             parsed.fallback_on_wrong_password,
+         "parsePamPolicyOutput parses enabled flags");
+  expect(biopass::parsePamPolicyOutput("SKIP=1\n").skip, "parsePamPolicyOutput parses SKIP=1");
+
+  expect(biopass::serviceMatchesList({"sddm", "kde"}, "kde"), "serviceMatchesList exact match");
+  expect(!biopass::serviceMatchesList({"sddm", "kde"}, "sudo"), "serviceMatchesList rejects other");
+  expect(biopass::serviceMatchesList({"*"}, "sudo"), "serviceMatchesList wildcard matches any");
+
+  const char* argv_list[] = {"authtok", "prompt_first=sddm,kde", "fallback_on_wrong_password"};
+  expect(biopass::pamArgMatchesService(3, argv_list, "prompt_first", "kde"),
+         "pamArgMatchesService matches listed service");
+  expect(!biopass::pamArgMatchesService(3, argv_list, "prompt_first", "sudo"),
+         "pamArgMatchesService skips unlisted service");
+  expect(biopass::pamArgMatchesService(3, argv_list, "fallback_on_wrong_password", "sudo"),
+         "pamArgMatchesService matches bare flag");
+  expect(biopass::sanitizeServiceToken("../evil/svc") == "___evil_svc",
+         "sanitizeServiceToken strips path separators");
 
   if (g_failures != 0) {
     std::printf("%d FAILED\n", g_failures);
