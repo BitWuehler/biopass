@@ -61,6 +61,13 @@ inline bool isConsoleService(const std::string& service) {
   return false;
 }
 
+// Services where showing the "(press Enter for Biopass)" hint directly inside
+// PAM_PROMPT_ECHO_OFF is helpful (console prompts, non-TTY sudo askpass, and
+// polkit dialogs). Graphical display managers keep the plain "Password: " label.
+inline bool showEnterHintForService(const std::string& service) {
+  return isConsoleService(service) || service == "polkit-1" || service == "pkexec";
+}
+
 inline bool serviceTokenMatches(const std::string& token, const std::string& service) {
   if (token == "*") {
     return true;

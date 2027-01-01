@@ -430,11 +430,10 @@ PromptFirstOutcome queryPromptFirst(pam_handle_t* pamh, const char* service, std
     return PromptFirstOutcome::RunBiopass;
   }
 
-  const bool interactive_console =
-      service != nullptr && biopass::isConsoleService(service) && isatty(STDIN_FILENO) == 1;
+  const bool show_enter_hint = service != nullptr && biopass::showEnterHintForService(service);
   struct pam_message msg;
   msg.msg_style = PAM_PROMPT_ECHO_OFF;
-  msg.msg = interactive_console ? "Password (press Enter for Biopass): " : "Password: ";
+  msg.msg = show_enter_hint ? "Password (press Enter for Biopass): " : "Password: ";
   const struct pam_message* msgp = &msg;
   struct pam_response* resp = nullptr;
   const int rc = conv->conv(1, &msgp, &resp, conv->appdata_ptr);

@@ -70,6 +70,10 @@ int main() {
              biopass::serviceMatchesList({"@console"}, "su") &&
              !biopass::serviceMatchesList({"@console"}, "sddm"),
          "serviceMatchesList expands @console group");
+  expect(biopass::showEnterHintForService("sudo") && biopass::showEnterHintForService("polkit-1") &&
+             biopass::showEnterHintForService("pkexec") &&
+             !biopass::showEnterHintForService("sddm"),
+         "showEnterHintForService covers console and polkit services");
 
   const char* argv_list[] = {"authtok", "prompt_first=@login,sudo", "fallback_on_wrong_password"};
   expect(biopass::pamArgMatchesService(3, argv_list, "prompt_first", "kde"),
