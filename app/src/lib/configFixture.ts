@@ -12,8 +12,8 @@ export function makeConfig(
       execution_mode: "parallel",
       order: ["face", "fingerprint"],
       ignore_services: ["polkit-1", "pkexec"],
-      prompt_first_services: ["@console"],
-      prompt_first_after_failure_services: ["@login", "@console"],
+      prompt_first_services: ["@console", "@polkit"],
+      prompt_first_after_failure_services: ["@login", "@console", "@polkit"],
       fallback_on_wrong_password_services: ["@login"],
     },
     methods: {

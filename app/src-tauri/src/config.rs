@@ -167,10 +167,11 @@ fn get_default_config() -> BiopassConfig {
             execution_mode: ExecutionMode::Parallel,
             order: vec!["face".to_string(), "fingerprint".to_string()],
             ignore_services: default_ignored_services(),
-            prompt_first_services: vec!["@console".to_string()],
+            prompt_first_services: vec!["@console".to_string(), "@polkit".to_string()],
             prompt_first_after_failure_services: vec![
                 "@login".to_string(),
                 "@console".to_string(),
+                "@polkit".to_string(),
             ],
             fallback_on_wrong_password_services: vec!["@login".to_string()],
         },
