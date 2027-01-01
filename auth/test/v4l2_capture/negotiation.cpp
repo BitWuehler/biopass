@@ -32,10 +32,13 @@ namespace {
 constexpr const char* kDevice = "/dev/biopass-test-ir";
 int g_path_fd = -1;
 int g_capture_fd = -1;
+std::vector<uint32_t> g_advertised_list = {V4L2_PIX_FMT_GREY};
 uint32_t g_advertised = V4L2_PIX_FMT_GREY;
 uint32_t g_negotiated = V4L2_PIX_FMT_GREY;
 int g_formats_set = 0;
 int g_buffer_requests = 0;
+int g_busy_open_left = 0;
+int g_busy_streamon_left = 0;
 int g_failures = 0;
 
 // One frame the fake camera hands out: every pixel has this luma.
@@ -73,6 +76,11 @@ extern "C" int __wrap_open(const char* path, int flags, ...) {
     return g_path_fd = __real_open("/dev/null", O_RDONLY | O_CLOEXEC);
   }
   if (g_path_fd >= 0 && path == "/proc/self/fd/" + std::to_string(g_path_fd)) {
+    if (g_busy_open_left > 0) {
+      --g_busy_open_left;
+      errno = EBUSY;
+      return -1;
+    }
     return g_capture_fd = __real_open("/dev/null", O_RDONLY | O_CLOEXEC);
   }
   mode_t mode = 0;
@@ -112,9 +120,9 @@ extern "C" int __wrap_ioctl(int fd, unsigned long request, void* arg) {
       return 0;
     case VIDIOC_ENUM_FMT: {
       auto* format = static_cast<v4l2_fmtdesc*>(arg);
-      if (format->index != 0)
+      if (format->index >= g_advertised_list.size())
         break;
-      format->pixelformat = g_advertised;
+      format->pixelformat = g_advertised_list[format->index];
       return 0;
     }
     case VIDIOC_ENUM_FRAMESIZES: {
@@ -158,6 +166,12 @@ extern "C" int __wrap_ioctl(int fd, unsigned long request, void* arg) {
         }
         return 0;
       case VIDIOC_STREAMON:
+        if (g_busy_streamon_left > 0) {
+          --g_busy_streamon_left;
+          errno = EBUSY;
+          return -1;
+        }
+        return 0;
       case VIDIOC_STREAMOFF:
         return 0;
       case VIDIOC_DQBUF: {
@@ -228,6 +242,7 @@ using biopass::CameraCaptureFormat;
 
 std::unique_ptr<biopass::V4l2CaptureSession> openStream(uint32_t fourcc, CameraCaptureFormat format,
                                                         int warmup) {
+  g_advertised_list = {fourcc};
   g_advertised = g_negotiated = fourcc;
   g_stream = Stream{};
   g_stream.on = true;
@@ -321,12 +336,46 @@ void testColourCapture() {
   expect(g_path_fd == -1 && g_capture_fd == -1, "closing the stream closes both descriptors");
 }
 
+void testRecoveryHelpers() {
+  // pickV4l2FormatExcluding skips excluded formats cleanly.
+  const std::vector<uint32_t> combo = {V4L2_PIX_FMT_MJPEG, V4L2_PIX_FMT_YUYV, V4L2_PIX_FMT_NV12};
+  const auto fallback =
+      biopass::pickV4l2FormatExcluding(combo, CameraCaptureFormat::Default, {V4L2_PIX_FMT_MJPEG});
+  expect(fallback && *fallback == V4L2_PIX_FMT_YUYV,
+         "pickV4l2FormatExcluding: skips MJPEG and selects YUYV");
+  const auto no_direct = biopass::pickV4l2FormatExcluding(
+      {V4L2_PIX_FMT_NV12}, CameraCaptureFormat::DirectV4L2Grey, {V4L2_PIX_FMT_NV12});
+  expect(!no_direct, "pickV4l2FormatExcluding: returns nullopt when all IR formats excluded");
+
+  // Transient EBUSY on open() and VIDIOC_STREAMON recovers within the retry budget.
+  g_busy_open_left = 2;
+  g_busy_streamon_left = 2;
+  auto busy_session = openStream(V4L2_PIX_FMT_GREY, CameraCaptureFormat::V4L2Grey, 0);
+  expect(
+      busy_session && busy_session->isOpen() && g_busy_open_left == 0 && g_busy_streamon_left == 0,
+      "transient EBUSY on open and STREAMON retries and succeeds");
+  busy_session.reset();
+
+  // wakeSharedV4l2Isp skips MJPEG, streams uncompressed YUYV frames, and closes cleanly.
+  g_advertised_list = {V4L2_PIX_FMT_MJPEG, V4L2_PIX_FMT_YUYV};
+  g_advertised = V4L2_PIX_FMT_YUYV;
+  g_negotiated = V4L2_PIX_FMT_YUYV;
+  g_stream = Stream{};
+  g_stream.on = true;
+  script({{80}, {90}});
+  expect(biopass::wakeSharedV4l2Isp(kDevice, 100),
+         "wakeSharedV4l2Isp: streams uncompressed YUYV frames excluding MJPEG");
+  expect(g_stream.dequeued == 2 && g_path_fd == -1 && g_capture_fd == -1,
+         "wakeSharedV4l2Isp: reads warmup + 1 sample and closes descriptors");
+}
+
 }  // namespace
 
 int testNegotiation() {
   using biopass::CameraCaptureFormat;
   expect(!biopass::openCameraSession(std::nullopt, CameraCaptureFormat::DirectV4L2Grey),
          "direct IR requires an explicit node");
+  g_advertised_list = {V4L2_PIX_FMT_GREY};
   g_advertised = V4L2_PIX_FMT_GREY;
   for (const auto format : {CameraCaptureFormat::DirectV4L2Grey, CameraCaptureFormat::V4L2Grey}) {
     for (const auto negotiated : {V4L2_PIX_FMT_GREY, V4L2_PIX_FMT_NV12, V4L2_PIX_FMT_YUYV}) {
@@ -346,6 +395,7 @@ int testNegotiation() {
     }
   }
   // NV12-only IR node (e.g. Dell WB7022): DirectV4L2Grey negotiates NV12 cleanly.
+  g_advertised_list = {V4L2_PIX_FMT_NV12};
   g_advertised = V4L2_PIX_FMT_NV12;
   g_negotiated = V4L2_PIX_FMT_NV12;
   g_formats_set = g_buffer_requests = 0;
@@ -357,6 +407,7 @@ int testNegotiation() {
 
   testIrCapture();
   testColourCapture();
+  testRecoveryHelpers();
   g_stream = Stream{};
   return g_failures;
 }

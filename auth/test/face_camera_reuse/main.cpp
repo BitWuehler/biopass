@@ -38,7 +38,7 @@ void expect(bool cond, const std::string& what) {
 
 constexpr const char* kUser = "biopass-no-such-user";
 
-enum class Open { Ok, Fail, Dead };
+enum class Open { Ok, Fail, Dead, Stall };
 
 struct CameraLog {
   int opens = 0;
@@ -57,7 +57,10 @@ struct CameraLog {
 
 class FakeSession : public biopass::ICameraCaptureSession {
  public:
-  FakeSession(CameraLog& log, bool open) : log_(log), open_(open) { log_.live++; }
+  FakeSession(CameraLog& log, bool open, bool stall = false)
+      : log_(log), open_(open), stall_(stall) {
+    log_.live++;
+  }
   ~FakeSession() override {
     log_.closes++;
     log_.live--;
@@ -65,6 +68,10 @@ class FakeSession : public biopass::ICameraCaptureSession {
   bool isOpen() const override { return open_; }
   ImageRGB capture() override {
     ++log_.captures;
+    if (stall_) {
+      open_ = false;
+      return {};
+    }
     if (!log_.return_frame) {
       return {};
     }
@@ -82,6 +89,7 @@ class FakeSession : public biopass::ICameraCaptureSession {
  private:
   CameraLog& log_;
   bool open_;
+  bool stall_;
 };
 
 biopass::FaceAuth::CameraOpener fakeOpener(CameraLog& log) {
@@ -101,7 +109,8 @@ biopass::FaceAuth::CameraOpener fakeOpener(CameraLog& log) {
       log.last = nullptr;
       return nullptr;
     }
-    auto session = std::make_unique<FakeSession>(log, result == Open::Ok);
+    auto session = std::make_unique<FakeSession>(log, result == Open::Ok || result == Open::Stall,
+                                                 result == Open::Stall);
     log.last = session.get();
     return session;
   };
@@ -421,6 +430,77 @@ void checkSharedIrColourFrameAbortsAuthentication() {
   std::filesystem::remove_all(dir);
 }
 
+void checkStalledIrRecovery(bool shared_device, bool second_ir_stalls, const std::string& label) {
+  char dir_template[] = "/tmp/biopass-ir-stall-XXXXXX";
+  const char* dir = mkdtemp(dir_template);
+  expect(dir != nullptr, label + ": create isolated user home");
+  if (!dir) {
+    return;
+  }
+  g_test_home = dir;
+  const biopass::StoreRoot root{g_test_home, "store", geteuid()};
+  const std::string model(kFaceModel, sizeof(kFaceModel) - 1);
+  const std::string sha256 = biopass::sha256Hex(model);
+  biopass::StoreChange change;
+  change.config = "schema_version: 2\n";
+  change.models =
+      "schema_version: 1\nmodels:\n  fixture:\n    name: Fixture\n"
+      "    task: detection\n    sha256: " +
+      sha256 + "\n";
+  change.add_faces = {{"enrolled.jpg", "not a valid jpeg so match returns Retry"}};
+  const bool ready =
+      biopass::installStoreModel(root, sha256, model) == biopass::StoreWrite::Ok &&
+      biopass::applyStoreChange(root, biopass::StoreUser{geteuid(), getegid(), kUser}, change) ==
+          biopass::ApplyResult::Ok;
+  expect(ready, label + ": create the model and user stores");
+  if (ready) {
+    CameraLog log;
+    log.results = {Open::Ok, Open::Stall, second_ir_stalls ? Open::Stall : Open::Ok};
+    log.return_frame = true;
+    auto config = withCameras("/dev/fake-rgb", "/dev/fake-ir");
+    config.detection.model_id = config.recognition.model_id = "fixture";
+    config.anti_spoofing.enable = false;
+    config.anti_spoofing.ir_warmup_delay_ms = 0;
+    config.anti_spoofing.ir_presence_timeout_ms = 0;
+    biopass::UserData data = biopass::UserData::load(kUser, root);
+    int wakes = 0;
+    std::string woken_path;
+    const biopass::FaceAuth::CameraShareProbe probe =
+        shared_device
+            ? +[](const std::optional<std::string>&, const std::string&) { return true; }
+            : +[](const std::optional<std::string>&, const std::string&) { return false; };
+    biopass::FaceAuth face(config, kUser, std::move(data), fakeOpener(log), probe,
+                           [&](const std::string& path) {
+                             ++wakes;
+                             woken_path = path;
+                             return true;
+                           });
+    face.beginAuthenticationSession();
+    const biopass::AuthResult res = face.authenticate(kUser, biopass::AuthConfig{});
+    face.endAuthenticationSession();
+    if (second_ir_stalls) {
+      expect(res == biopass::AuthResult::Failure, label + ": persistent IR stall fails closed");
+      expect(face.lastFailReason() == biopass::FaceFailReason::CameraUnavailable,
+             label + ": persistent IR stall reports CameraUnavailable, not SpoofRejected");
+    } else {
+      // Enrolled face bytes are not a valid JPEG, so recognition returns Retry
+      // ONLY if IR anti-spoofing passed after recovery!
+      expect(res == biopass::AuthResult::Retry,
+             label + ": recovered IR passes anti-spoofing and reaches recognition");
+    }
+    expect(log.opens == 3, label + ": IR reopened exactly once for recovery");
+    expect(wakes == (shared_device ? 1 : 0),
+           label + ": paired-RGB wake runs once for shared device and never for separate device");
+    if (shared_device) {
+      expect(woken_path == "/dev/fake-rgb" && log.max_live_at_open == 0,
+             label + ": wake targets RGB with no concurrent IR session open");
+    }
+    expect(log.live == 0, label + ": no camera session remains open");
+  }
+  g_test_home.clear();
+  std::filesystem::remove_all(dir);
+}
+
 void checkIrIsMainCameraBySymlink() {
   char dir_template[] = "/tmp/biopass-camera-reuse-XXXXXX";
   const char* dir = mkdtemp(dir_template);
@@ -474,6 +554,9 @@ int main() {
   checkSharedCameraClosesRgbBeforeIr(Open::Fail);
   checkSharedIrOpenFailureAbortsAuthentication();
   checkSharedIrColourFrameAbortsAuthentication();
+  checkStalledIrRecovery(true, false, "shared IR stall recovery");
+  checkStalledIrRecovery(true, true, "shared IR persistent stall");
+  checkStalledIrRecovery(false, false, "separate IR stall recovery");
   checkIrIsMainCameraBySymlink();
 
   std::printf("%s\n", g_failures == 0 ? "All checks passed" : "Some checks FAILED");

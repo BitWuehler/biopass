@@ -38,6 +38,9 @@ std::unique_ptr<ICameraCaptureSession> openCameraSession(
     int warmup_frames = kColorCaptureWarmupFrames, int capture_timeout_ms = kColorCaptureTimeoutMs);
 // Distinct V4L2 nodes can be represented by the same libcamera camera.
 bool shareLibcameraCamera(const std::optional<std::string>& main_path, const std::string& ir_path);
+// Briefly streams uncompressed frames on a paired RGB node to wake a stalled
+// dual-stream UVC ISP before reopening its IR node.
+bool wakeSharedCameraIsp(const std::string& rgb_device_path, int timeout_ms = 2000);
 ImageRGB captureImageByIRCamera(const std::string& device_path,
                                 int warmup_frames = kIrCaptureWarmupFrames,
                                 int capture_timeout_ms = kIrCaptureTimeoutMs);

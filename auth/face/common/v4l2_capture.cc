@@ -14,9 +14,11 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include "capture_loop.h"
@@ -32,6 +34,10 @@ constexpr uint32_t kBufferCount = 4;
 // QUERYCAP then rejects).
 constexpr unsigned int kVideoMajor = 81;
 constexpr uint32_t kMaxEnumEntries = 256;
+// Bounded retry budget for transient EBUSY (e.g. PipeWire/WirePlumber probing
+// a hot-plugged camera or another process releasing the node).
+constexpr int kBusyMaxAttempts = 4;
+constexpr auto kBusyBackoff = std::chrono::milliseconds(100);
 
 struct FourccMapping {
   uint32_t fourcc;
@@ -79,41 +85,62 @@ int xioctl(int fd, unsigned long request, void* arg) {
   return ret;
 }
 
+int xioctlRetryBusy(int fd, unsigned long request, void* arg) {
+  for (int attempt = 0; attempt < kBusyMaxAttempts; ++attempt) {
+    const int ret = xioctl(fd, request, arg);
+    if (ret == 0 || errno != EBUSY || attempt + 1 >= kBusyMaxAttempts) {
+      return ret;
+    }
+    std::this_thread::sleep_for(kBusyBackoff);
+  }
+  return -1;
+}
+
 // The helper runs as root and the path comes from user config, so only a
 // V4L2 char device may be opened: opening some devices has side effects
 // (e.g. /dev/watchdog arms the watchdog). The path is pinned with O_PATH
 // (which never calls the driver), checked, then reopened through
 // /proc/self/fd, so swapping a symlink in between cannot redirect the open.
 int openDevice(const std::string& device_path) {
-  const int path_fd = ::open(device_path.c_str(), O_PATH | O_CLOEXEC);
-  if (path_fd < 0) {
-    spdlog::error("FaceAuth: Failed to open camera '{}': {}", device_path, std::strerror(errno));
-    return -1;
-  }
-  struct stat path_info{};
-  if (fstat(path_fd, &path_info) != 0 || !isVideoCharDevice(path_info.st_mode, path_info.st_rdev)) {
-    spdlog::error("FaceAuth: Camera path '{}' is not a V4L2 video device", device_path);
-    ::close(path_fd);
-    return -1;
-  }
+  for (int attempt = 0; attempt < kBusyMaxAttempts; ++attempt) {
+    const int path_fd = ::open(device_path.c_str(), O_PATH | O_CLOEXEC);
+    if (path_fd < 0) {
+      spdlog::error("FaceAuth: Failed to open camera '{}': {}", device_path, std::strerror(errno));
+      return -1;
+    }
+    struct stat path_info{};
+    if (fstat(path_fd, &path_info) != 0 ||
+        !isVideoCharDevice(path_info.st_mode, path_info.st_rdev)) {
+      spdlog::error("FaceAuth: Camera path '{}' is not a V4L2 video device", device_path);
+      ::close(path_fd);
+      return -1;
+    }
 
-  const std::string pinned_path = "/proc/self/fd/" + std::to_string(path_fd);
-  const int fd = ::open(pinned_path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
-  const int open_errno = errno;
-  ::close(path_fd);
-  if (fd < 0) {
-    spdlog::error("FaceAuth: Failed to open camera '{}': {}", device_path,
-                  std::strerror(open_errno));
-    return -1;
+    const std::string pinned_path = "/proc/self/fd/" + std::to_string(path_fd);
+    const int fd = ::open(pinned_path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+    const int open_errno = errno;
+    ::close(path_fd);
+    if (fd < 0) {
+      if (open_errno == EBUSY && attempt + 1 < kBusyMaxAttempts) {
+        spdlog::debug("FaceAuth: Camera '{}' busy on open (attempt {}/{}), retrying", device_path,
+                      attempt + 1, kBusyMaxAttempts);
+        std::this_thread::sleep_for(kBusyBackoff);
+        continue;
+      }
+      spdlog::error("FaceAuth: Failed to open camera '{}': {}", device_path,
+                    std::strerror(open_errno));
+      return -1;
+    }
+    struct stat fd_info{};
+    if (fstat(fd, &fd_info) != 0 || !isVideoCharDevice(fd_info.st_mode, fd_info.st_rdev) ||
+        fd_info.st_rdev != path_info.st_rdev) {
+      spdlog::error("FaceAuth: Camera path '{}' changed while opening it; refusing", device_path);
+      ::close(fd);
+      return -1;
+    }
+    return fd;
   }
-  struct stat fd_info{};
-  if (fstat(fd, &fd_info) != 0 || !isVideoCharDevice(fd_info.st_mode, fd_info.st_rdev) ||
-      fd_info.st_rdev != path_info.st_rdev) {
-    spdlog::error("FaceAuth: Camera path '{}' changed while opening it; refusing", device_path);
-    ::close(fd);
-    return -1;
-  }
-  return fd;
+  return -1;
 }
 
 bool isStreamingCapture(int fd, const std::string& device_path) {
@@ -239,12 +266,23 @@ std::optional<libcamera::PixelFormat> pixelFormatFromV4l2(uint32_t fourcc) {
 
 std::optional<uint32_t> pickV4l2Format(const std::vector<uint32_t>& available,
                                        CameraCaptureFormat format) {
+  return pickV4l2FormatExcluding(available, format, {});
+}
+
+std::optional<uint32_t> pickV4l2FormatExcluding(const std::vector<uint32_t>& available,
+                                                CameraCaptureFormat format,
+                                                const std::vector<uint32_t>& excluded_fourccs) {
+  auto isExcluded = [&](uint32_t fourcc) {
+    return std::find(excluded_fourccs.begin(), excluded_fourccs.end(), fourcc) !=
+           excluded_fourccs.end();
+  };
   if (format == CameraCaptureFormat::DirectV4L2Grey) {
     // Prefer native GREY, then planar 4:2:0 (many Windows Hello IR nodes, e.g.
     // Dell WB7022, expose their monochrome IR stream only as NV12).
     for (const uint32_t preferred :
          {V4L2_PIX_FMT_GREY, V4L2_PIX_FMT_NV12, V4L2_PIX_FMT_NV21, V4L2_PIX_FMT_YUV420}) {
-      if (std::find(available.begin(), available.end(), preferred) != available.end()) {
+      if (!isExcluded(preferred) &&
+          std::find(available.begin(), available.end(), preferred) != available.end()) {
         return preferred;
       }
     }
@@ -252,7 +290,7 @@ std::optional<uint32_t> pickV4l2Format(const std::vector<uint32_t>& available,
   }
   for (const auto& candidate : pixelFormatPreference(format)) {
     for (const uint32_t fourcc : available) {
-      if (pixelFormatFromV4l2(fourcc) == candidate) {
+      if (!isExcluded(fourcc) && pixelFormatFromV4l2(fourcc) == candidate) {
         return fourcc;
       }
     }
@@ -284,13 +322,12 @@ uint32_t v4l2BytesPerLine(uint32_t fourcc, uint32_t width, uint32_t reported) {
   }
 }
 
-std::unique_ptr<V4l2CaptureSession> V4l2CaptureSession::open(const std::string& device_path,
-                                                             CameraCaptureFormat requested_format,
-                                                             int warmup_frames,
-                                                             int capture_timeout_ms) {
+std::unique_ptr<V4l2CaptureSession> V4l2CaptureSession::open(
+    const std::string& device_path, CameraCaptureFormat requested_format, int warmup_frames,
+    int capture_timeout_ms, const std::vector<uint32_t>& exclude_fourccs) {
   auto session = std::unique_ptr<V4l2CaptureSession>(
       new V4l2CaptureSession(device_path, requested_format, warmup_frames, capture_timeout_ms));
-  if (!session->setup(requested_format)) {
+  if (!session->setup(requested_format, exclude_fourccs)) {
     return nullptr;
   }
   return session;
@@ -304,7 +341,8 @@ V4l2CaptureSession::V4l2CaptureSession(std::string device_path,
       warmup_frames_(std::max(0, warmup_frames)),
       capture_timeout_ms_(capture_timeout_ms) {}
 
-bool V4l2CaptureSession::setup(CameraCaptureFormat requested_format) {
+bool V4l2CaptureSession::setup(CameraCaptureFormat requested_format,
+                               const std::vector<uint32_t>& exclude_fourccs) {
   fd_ = openDevice(device_path_);
   if (fd_ < 0 || !isStreamingCapture(fd_, device_path_)) {
     return false;
@@ -315,7 +353,7 @@ bool V4l2CaptureSession::setup(CameraCaptureFormat requested_format) {
   for (const auto& format : formats) {
     available.push_back(format.fourcc);
   }
-  const auto picked = pickV4l2Format(available, requested_format);
+  const auto picked = pickV4l2FormatExcluding(available, requested_format, exclude_fourccs);
   if (!picked) {
     spdlog::error(
         "FaceAuth: Camera '{}' exposes none of the required pixel formats (available: {})",
@@ -398,7 +436,7 @@ bool V4l2CaptureSession::startStreaming() {
   request.count = kBufferCount;
   request.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
   request.memory = V4L2_MEMORY_MMAP;
-  if (xioctl(fd_, VIDIOC_REQBUFS, &request) < 0) {
+  if (xioctlRetryBusy(fd_, VIDIOC_REQBUFS, &request) < 0) {
     spdlog::error("FaceAuth: Failed to allocate buffers for '{}': {}", device_path_,
                   std::strerror(errno));
     return false;
@@ -434,7 +472,7 @@ bool V4l2CaptureSession::startStreaming() {
   }
 
   int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  if (xioctl(fd_, VIDIOC_STREAMON, &type) < 0) {
+  if (xioctlRetryBusy(fd_, VIDIOC_STREAMON, &type) < 0) {
     spdlog::error("FaceAuth: Failed to start camera '{}': {}", device_path_, std::strerror(errno));
     return false;
   }
@@ -655,6 +693,20 @@ std::vector<CameraFormatDesc> listV4l2Formats(const std::string& device_path) {
   }
   ::close(fd);
   return result;
+}
+
+bool wakeSharedV4l2Isp(const std::string& rgb_device_path, int timeout_ms) {
+  if (rgb_device_path.empty()) {
+    return false;
+  }
+  auto session = V4l2CaptureSession::open(rgb_device_path, CameraCaptureFormat::Default,
+                                          /*warmup_frames=*/1, timeout_ms, {V4L2_PIX_FMT_MJPEG});
+  if (!session || !session->isOpen()) {
+    return false;
+  }
+  const ImageRGB frame = session->capture();
+  session->close();
+  return !frame.empty();
 }
 
 }  // namespace biopass

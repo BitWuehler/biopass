@@ -121,11 +121,15 @@ void FaceAuth::noteFailReason(FaceFailReason reason) {
 }
 
 FaceAuth::FaceAuth(const FaceMethodConfig& config, const std::string& username, UserData data,
-                   CameraOpener open_camera, CameraShareProbe share_camera)
+                   CameraOpener open_camera, CameraShareProbe share_camera,
+                   CameraWakeFn wake_camera)
     : face_config_(withCameraProfile(config, isCharDevice, &camera_profile_)),
       username_(username),
       data_(std::move(data)),
-      open_camera_(open_camera ? std::move(open_camera) : CameraOpener(openCameraSession)) {
+      open_camera_(open_camera ? std::move(open_camera) : CameraOpener(openCameraSession)),
+      wake_camera_(wake_camera ? std::move(wake_camera) : CameraWakeFn([](const std::string& path) {
+        return wakeSharedCameraIsp(path);
+      })) {
   const auto& ir_camera = face_config_.anti_spoofing.ir_camera;
   sequential_ir_ = ir_camera && !ir_camera->empty() && !irIsMainCamera() &&
                    share_camera(face_config_.camera, *ir_camera);
@@ -226,6 +230,7 @@ void FaceAuth::beginAuthenticationSession() {
   attempt_threw_ = false;
   matched_ = false;
   timed_out_ = false;
+  ir_recovery_tried_ = false;
   session_fail_reason_ = FaceFailReason::None;
   last_fail_reason_ = FaceFailReason::None;
   if (!camera_session_) {
@@ -369,9 +374,36 @@ AuthResult FaceAuth::attempt(const std::string& username, const AuthConfig& conf
     return AuthResult::Failure;
   }
   const bool require_monochrome = irIsMainCamera() || sequential_ir_;
-  const bool anti_spoof_passed = checkAntiSpoof(
+  const bool ir_was_open = ir_session && ir_session->isOpen();
+  bool anti_spoof_passed = checkAntiSpoof(
       face_config_, username, loginFace, detectedImages[0].box, config, data_, antispoof_model_,
       detector_.get(), ir_session, cancel_signal, require_monochrome, camera_profile_);
+  // If the IR session died mid-check (0-frame timeout / EIO, never a spoof or
+  // colour verdict), attempt one bounded recovery: tear down IR, wake a shared
+  // dual-stream ISP via uncompressed RGB capture if applicable, reopen IR, and
+  // retry once. Still strictly fail-closed on failure.
+  if (!anti_spoof_passed && ir_was_open && !ir_session->isOpen() && !ir_recovery_tried_ &&
+      !(cancel_signal && cancel_signal->load())) {
+    ir_recovery_tried_ = true;
+    spdlog::warn(
+        "FaceAuth: IR camera session stalled/closed during check; attempting bounded recovery");
+    ir_camera_session_.reset();
+    if (irIsMainCamera()) {
+      camera_session_.reset();
+    }
+    if (sequential_ir_ && face_config_.camera && !face_config_.camera->empty()) {
+      spdlog::info("FaceAuth: Waking shared RGB+IR ISP via uncompressed capture on '{}'",
+                   *face_config_.camera);
+      wake_camera_(*face_config_.camera);
+    }
+    ir_session = irPresenceSession();
+    if (ir_session && ir_session->isOpen()) {
+      anti_spoof_passed = checkAntiSpoof(
+          face_config_, username, loginFace, detectedImages[0].box, config, data_, antispoof_model_,
+          detector_.get(), ir_session, cancel_signal, require_monochrome, camera_profile_);
+    }
+  }
+  const bool ir_stalled = ir_was_open && (!ir_session || !ir_session->isOpen());
   if (sequential_ir_) {
     // The next recognition attempt may need to reopen RGB on the same device.
     ir_camera_session_.reset();
@@ -379,8 +411,12 @@ AuthResult FaceAuth::attempt(const std::string& username, const AuthConfig& conf
   if (!anti_spoof_passed) {
     spdlog::warn("FaceAuth: Anti-spoofing failed — returning Failure (no retry allowed)");
     // A check cut short by the deadline is a timeout, not a verdict on the face.
+    // When IR stalled with no frames (and AI anti-spoof is not masking a spoof
+    // verdict), report CameraUnavailable instead of SpoofRejected.
     if (!(cancel_signal && cancel_signal->load())) {
-      noteFailReason(FaceFailReason::SpoofRejected);
+      noteFailReason(ir_stalled && !face_config_.anti_spoofing.enable
+                         ? FaceFailReason::CameraUnavailable
+                         : FaceFailReason::SpoofRejected);
     }
     // Always tear down the IR session so a later call can't reuse a partially warmed
     // camera to bypass the check.

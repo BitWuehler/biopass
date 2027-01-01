@@ -339,6 +339,20 @@ void replyCapture(std::unique_ptr<biopass::ICameraCaptureSession>& session,
       return;
     }
     ImageRGB ir = ir_session->capture();
+    if (ir.empty() && !ir_session->isOpen()) {
+      ir_session.reset();
+      if (direct && camera && !camera->empty()) {
+        biopass::wakeSharedCameraIsp(*camera);
+      }
+      ir_session =
+          biopass::openCameraSession(ir_camera,
+                                     direct ? biopass::CameraCaptureFormat::DirectV4L2Grey
+                                            : biopass::CameraCaptureFormat::V4L2Grey,
+                                     biopass::kIrCaptureWarmupFrames, biopass::kIrCaptureTimeoutMs);
+      if (ir_session && ir_session->isOpen()) {
+        ir = ir_session->capture();
+      }
+    }
     if (ir.empty() || (direct && !biopass::isMonochrome(ir))) {
       replyLine("ERR IR calibration needs a usable monochrome IR image");
       return;

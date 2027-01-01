@@ -748,6 +748,10 @@ bool shareLibcameraCamera(const std::optional<std::string>& main_path, const std
   return ir_camera && ir_camera == findCamera(*manager, main_path);
 }
 
+bool wakeSharedCameraIsp(const std::string& rgb_device_path, int timeout_ms) {
+  return wakeSharedV4l2Isp(rgb_device_path, timeout_ms);
+}
+
 std::unique_ptr<ICameraCaptureSession> openCameraSession(
     const std::optional<std::string>& linux_video_device_path, CameraCaptureFormat format,
     int warmup_frames, int capture_timeout_ms) {

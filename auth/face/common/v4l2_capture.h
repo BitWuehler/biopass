@@ -23,6 +23,10 @@ std::optional<libcamera::PixelFormat> pixelFormatFromV4l2(uint32_t fourcc);
 std::optional<uint32_t> pickV4l2Format(const std::vector<uint32_t>& available,
                                        CameraCaptureFormat format);
 
+std::optional<uint32_t> pickV4l2FormatExcluding(const std::vector<uint32_t>& available,
+                                                CameraCaptureFormat format,
+                                                const std::vector<uint32_t>& excluded_fourccs);
+
 // True for a character device with the V4L2 major (81). The fallback opens
 // only these: other device nodes can have side effects on open.
 bool isVideoCharDevice(mode_t mode, dev_t rdev);
@@ -32,13 +36,14 @@ uint32_t v4l2BytesPerLine(uint32_t fourcc, uint32_t width, uint32_t reported);
 
 class V4l2CaptureSession : public ICameraCaptureSession {
  public:
-  static std::unique_ptr<V4l2CaptureSession> open(const std::string& device_path,
-                                                  CameraCaptureFormat requested_format,
-                                                  int warmup_frames, int capture_timeout_ms);
+  static std::unique_ptr<V4l2CaptureSession> open(
+      const std::string& device_path, CameraCaptureFormat requested_format, int warmup_frames,
+      int capture_timeout_ms, const std::vector<uint32_t>& exclude_fourccs = {});
 
   ~V4l2CaptureSession() override { close(); }
 
   bool isOpen() const override { return fd_ >= 0 && streaming_; }
+  uint32_t pixelFormat() const { return fourcc_; }
   ImageRGB capture() override;
 
   void close();
@@ -58,7 +63,7 @@ class V4l2CaptureSession : public ICameraCaptureSession {
   V4l2CaptureSession(std::string device_path, CameraCaptureFormat requested_format,
                      int warmup_frames, int capture_timeout_ms);
 
-  bool setup(CameraCaptureFormat requested_format);
+  bool setup(CameraCaptureFormat requested_format, const std::vector<uint32_t>& exclude_fourccs);
   bool startStreaming();
   bool waitForBuffer(std::chrono::steady_clock::time_point deadline, bool has_timeout,
                      Dequeued& out);
@@ -86,5 +91,10 @@ class V4l2CaptureSession : public ICameraCaptureSession {
 };
 
 std::vector<CameraFormatDesc> listV4l2Formats(const std::string& device_path);
+
+// Briefly streams two uncompressed frames on `rgb_device_path` (excluding MJPEG)
+// and closes it cleanly to wake dual-stream UVC ISPs whose paired IR node stalls
+// at 0 frames after cold boot or probe errors.
+bool wakeSharedV4l2Isp(const std::string& rgb_device_path, int timeout_ms = 2000);
 
 }  // namespace biopass
