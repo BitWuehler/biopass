@@ -45,9 +45,12 @@ class FaceAuth : public IAuthMethod {
 
   using CameraWakeFn = std::function<bool(const std::string& rgb_path)>;
 
+  using CameraUsbResetFn =
+      std::function<bool(const std::string& device_path, const std::atomic<bool>* cancel_signal)>;
+
   FaceAuth(const FaceMethodConfig& config, const std::string& username, UserData data,
            CameraOpener open_camera = nullptr, CameraShareProbe share_camera = shareLibcameraCamera,
-           CameraWakeFn wake_camera = nullptr);
+           CameraWakeFn wake_camera = nullptr, CameraUsbResetFn reset_camera_usb = nullptr);
   ~FaceAuth() override = default;
 
   std::string name() const override { return "Face"; }
@@ -87,8 +90,10 @@ class FaceAuth : public IAuthMethod {
   UserData data_;
   CameraOpener open_camera_;
   CameraWakeFn wake_camera_;
+  CameraUsbResetFn reset_camera_usb_;
   bool sequential_ir_ = false;
   bool ir_recovery_tried_ = false;
+  bool usb_reset_tried_ = false;
   // Opened by isAvailable() (hence mutable).
   mutable std::unique_ptr<ICameraCaptureSession> camera_session_;
   std::unique_ptr<ICameraCaptureSession> ir_camera_session_;

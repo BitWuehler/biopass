@@ -18,6 +18,7 @@ export function makeConfig(
         enable: face.enable ?? true,
         retries: 5,
         retry_delay: 200,
+        usb_reset_on_stall: false,
         camera: null,
         camera_profiles: [],
         detection: {

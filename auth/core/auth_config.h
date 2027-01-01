@@ -82,6 +82,9 @@ struct FaceMethodConfig {
   bool enable = true;
   uint32_t retries = 5;
   uint32_t retry_delay = 200;
+  // Opt-in Tier-2 failsafe: issue a bounded USBDEVFS_RESET during privileged
+  // auth when standard V4L2 recovery still receives 0 frames.
+  bool usb_reset_on_stall = false;
   std::optional<std::string> camera = std::nullopt;
   std::vector<CameraProfile> camera_profiles;
   DetectionConfig detection;

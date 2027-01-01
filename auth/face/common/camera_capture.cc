@@ -752,6 +752,10 @@ bool wakeSharedCameraIsp(const std::string& rgb_device_path, int timeout_ms) {
   return wakeSharedV4l2Isp(rgb_device_path, timeout_ms);
 }
 
+bool resetCameraUsbDevice(const std::string& device_path, const std::atomic<bool>* cancel_signal) {
+  return resetUsbCameraDevice(device_path, std::chrono::milliseconds(2500), cancel_signal);
+}
+
 std::unique_ptr<ICameraCaptureSession> openCameraSession(
     const std::optional<std::string>& linux_video_device_path, CameraCaptureFormat format,
     int warmup_frames, int capture_timeout_ms) {

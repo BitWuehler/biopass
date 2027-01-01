@@ -122,14 +122,19 @@ void FaceAuth::noteFailReason(FaceFailReason reason) {
 
 FaceAuth::FaceAuth(const FaceMethodConfig& config, const std::string& username, UserData data,
                    CameraOpener open_camera, CameraShareProbe share_camera,
-                   CameraWakeFn wake_camera)
+                   CameraWakeFn wake_camera, CameraUsbResetFn reset_camera_usb)
     : face_config_(withCameraProfile(config, isCharDevice, &camera_profile_)),
       username_(username),
       data_(std::move(data)),
       open_camera_(open_camera ? std::move(open_camera) : CameraOpener(openCameraSession)),
       wake_camera_(wake_camera ? std::move(wake_camera) : CameraWakeFn([](const std::string& path) {
         return wakeSharedCameraIsp(path);
-      })) {
+      })),
+      reset_camera_usb_(reset_camera_usb ? std::move(reset_camera_usb)
+                                         : CameraUsbResetFn([](const std::string& path,
+                                                               const std::atomic<bool>* cancel) {
+                                             return resetCameraUsbDevice(path, cancel);
+                                           })) {
   const auto& ir_camera = face_config_.anti_spoofing.ir_camera;
   sequential_ir_ = ir_camera && !ir_camera->empty() && !irIsMainCamera() &&
                    share_camera(face_config_.camera, *ir_camera);
@@ -231,6 +236,7 @@ void FaceAuth::beginAuthenticationSession() {
   matched_ = false;
   timed_out_ = false;
   ir_recovery_tried_ = false;
+  usb_reset_tried_ = false;
   session_fail_reason_ = FaceFailReason::None;
   last_fail_reason_ = FaceFailReason::None;
   if (!camera_session_) {
@@ -309,6 +315,18 @@ AuthResult FaceAuth::attempt(const std::string& username, const AuthConfig& conf
     camera_session_ = openMainCamera();
     if (!camera_session_ || !camera_session_->isOpen()) {
       camera_session_.reset();
+      if (face_config_.usb_reset_on_stall && !usb_reset_tried_ && face_config_.camera &&
+          !face_config_.camera->empty() && !(cancel_signal && cancel_signal->load())) {
+        usb_reset_tried_ = true;
+        ir_camera_session_.reset();
+        if (reset_camera_usb_(*face_config_.camera, cancel_signal)) {
+          camera_session_ = openMainCamera();
+          if (camera_session_ && camera_session_->isOpen()) {
+            return AuthResult::Retry;
+          }
+          camera_session_.reset();
+        }
+      }
       noteFailReason(FaceFailReason::CameraUnavailable);
       return AuthResult::Unavailable;
     }
@@ -342,6 +360,14 @@ AuthResult FaceAuth::attempt(const std::string& username, const AuthConfig& conf
     spdlog::error("FaceAuth: Could not read frame");
     noteFailReason(FaceFailReason::CameraUnavailable);
     camera_session_.reset();
+    if (face_config_.usb_reset_on_stall && !usb_reset_tried_ && face_config_.camera &&
+        !face_config_.camera->empty() && !(cancel_signal && cancel_signal->load())) {
+      usb_reset_tried_ = true;
+      ir_camera_session_.reset();
+      if (reset_camera_usb_(*face_config_.camera, cancel_signal)) {
+        camera_session_ = openMainCamera();
+      }
+    }
     return AuthResult::Retry;
   }
   frames_captured_++;
@@ -401,6 +427,29 @@ AuthResult FaceAuth::attempt(const std::string& username, const AuthConfig& conf
       anti_spoof_passed = checkAntiSpoof(
           face_config_, username, loginFace, detectedImages[0].box, config, data_, antispoof_model_,
           detector_.get(), ir_session, cancel_signal, require_monochrome, camera_profile_);
+    }
+    // Tier-2 opt-in failsafe: if IR still stalled after Tier-1 V4L2 recovery,
+    // release all sessions, issue a bounded USB reset, wake a shared ISP if
+    // needed, and retry IR once. Still strictly fail-closed.
+    if (!anti_spoof_passed && (!ir_session || !ir_session->isOpen()) &&
+        face_config_.usb_reset_on_stall && !usb_reset_tried_ &&
+        face_config_.anti_spoofing.ir_camera && !face_config_.anti_spoofing.ir_camera->empty() &&
+        !(cancel_signal && cancel_signal->load())) {
+      usb_reset_tried_ = true;
+      ir_camera_session_.reset();
+      camera_session_.reset();
+      if (reset_camera_usb_(*face_config_.anti_spoofing.ir_camera, cancel_signal)) {
+        if (sequential_ir_ && face_config_.camera && !face_config_.camera->empty()) {
+          wake_camera_(*face_config_.camera);
+        }
+        ir_session = irPresenceSession();
+        if (ir_session && ir_session->isOpen()) {
+          anti_spoof_passed =
+              checkAntiSpoof(face_config_, username, loginFace, detectedImages[0].box, config,
+                             data_, antispoof_model_, detector_.get(), ir_session, cancel_signal,
+                             require_monochrome, camera_profile_);
+        }
+      }
     }
   }
   const bool ir_stalled = ir_was_open && (!ir_session || !ir_session->isOpen());

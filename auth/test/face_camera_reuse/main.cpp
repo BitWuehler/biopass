@@ -501,6 +501,92 @@ void checkStalledIrRecovery(bool shared_device, bool second_ir_stalls, const std
   std::filesystem::remove_all(dir);
 }
 
+void checkTier2UsbResetFailsafe(bool enable_opt_in, bool main_camera_stall,
+                                const std::string& label) {
+  char dir_template[] = "/tmp/biopass-usb-reset-XXXXXX";
+  const char* dir = mkdtemp(dir_template);
+  expect(dir != nullptr, label + ": create isolated user home");
+  if (!dir) {
+    return;
+  }
+  g_test_home = dir;
+  const biopass::StoreRoot root{g_test_home, "store", geteuid()};
+  const std::string model(kFaceModel, sizeof(kFaceModel) - 1);
+  const std::string sha256 = biopass::sha256Hex(model);
+  biopass::StoreChange change;
+  change.config = "schema_version: 2\n";
+  change.models =
+      "schema_version: 1\nmodels:\n  fixture:\n    name: Fixture\n"
+      "    task: detection\n    sha256: " +
+      sha256 + "\n";
+  change.add_faces = {{"enrolled.jpg", "not a valid jpeg so match returns Retry"}};
+  const bool ready =
+      biopass::installStoreModel(root, sha256, model) == biopass::StoreWrite::Ok &&
+      biopass::applyStoreChange(root, biopass::StoreUser{geteuid(), getegid(), kUser}, change) ==
+          biopass::ApplyResult::Ok;
+  expect(ready, label + ": create the model and user stores");
+  if (ready) {
+    CameraLog log;
+    if (main_camera_stall) {
+      // Main camera opens then stalls (empty frame); after USB reset it reopens cleanly.
+      log.results = {Open::Stall, Open::Ok};
+    } else {
+      // RGB Ok -> IR stalls -> Tier-1 IR stalls again -> Tier-2 USB reset -> IR Ok!
+      log.results = {Open::Ok, Open::Stall, Open::Stall, Open::Ok};
+    }
+    log.return_frame = true;
+    auto config = withCameras("/dev/fake-rgb", "/dev/fake-ir");
+    config.usb_reset_on_stall = enable_opt_in;
+    config.detection.model_id = config.recognition.model_id = "fixture";
+    config.anti_spoofing.enable = false;
+    config.anti_spoofing.ir_warmup_delay_ms = 0;
+    config.anti_spoofing.ir_presence_timeout_ms = 0;
+    biopass::UserData data = biopass::UserData::load(kUser, root);
+    int wakes = 0;
+    int resets = 0;
+    std::string reset_path;
+    int live_during_reset = -1;
+    biopass::FaceAuth face(
+        config, kUser, std::move(data), fakeOpener(log),
+        [](const auto&, const auto&) { return true; },
+        [&](const std::string&) {
+          ++wakes;
+          return true;
+        },
+        [&](const std::string& path, const std::atomic<bool>*) {
+          ++resets;
+          reset_path = path;
+          live_during_reset = log.live;
+          return true;
+        });
+    face.beginAuthenticationSession();
+    const biopass::AuthResult res = face.authenticate(kUser, biopass::AuthConfig{});
+    face.endAuthenticationSession();
+    if (main_camera_stall) {
+      expect(res == biopass::AuthResult::Retry, label + ": stalled main camera returns Retry");
+      expect(resets == (enable_opt_in ? 1 : 0),
+             label + ": USB reset runs only when usb_reset_on_stall is enabled");
+      if (enable_opt_in) {
+        expect(reset_path == "/dev/fake-rgb" && live_during_reset == 0,
+               label + ": main camera reset releases all sessions first");
+      }
+    } else if (enable_opt_in) {
+      expect(res == biopass::AuthResult::Retry,
+             label + ": IR recovers after Tier-2 USB reset and reaches recognition");
+      expect(resets == 1 && reset_path == "/dev/fake-ir" && live_during_reset == 0,
+             label + ": Tier-2 USB reset targets IR device with zero open sessions");
+      expect(wakes == 2, label + ": shared ISP wake runs before and after USB reset");
+    } else {
+      expect(res == biopass::AuthResult::Failure,
+             label + ": persistent IR stall fails closed when opt-in USB reset is disabled");
+      expect(resets == 0, label + ": USB reset never runs when disabled");
+    }
+    expect(log.live == 0, label + ": no camera session remains open");
+  }
+  g_test_home.clear();
+  std::filesystem::remove_all(dir);
+}
+
 void checkIrIsMainCameraBySymlink() {
   char dir_template[] = "/tmp/biopass-camera-reuse-XXXXXX";
   const char* dir = mkdtemp(dir_template);
@@ -557,6 +643,9 @@ int main() {
   checkStalledIrRecovery(true, false, "shared IR stall recovery");
   checkStalledIrRecovery(true, true, "shared IR persistent stall");
   checkStalledIrRecovery(false, false, "separate IR stall recovery");
+  checkTier2UsbResetFailsafe(false, false, "tier2 USB reset disabled on IR stall");
+  checkTier2UsbResetFailsafe(true, false, "tier2 USB reset enabled on IR stall");
+  checkTier2UsbResetFailsafe(true, true, "tier2 USB reset enabled on main camera stall");
   checkIrIsMainCameraBySymlink();
 
   std::printf("%s\n", g_failures == 0 ? "All checks passed" : "Some checks FAILED");

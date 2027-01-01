@@ -6,6 +6,7 @@
 #include <libcamera/pixel_format.h>
 #include <sys/types.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -96,5 +97,25 @@ std::vector<CameraFormatDesc> listV4l2Formats(const std::string& device_path);
 // and closes it cleanly to wake dual-stream UVC ISPs whose paired IR node stalls
 // at 0 frames after cold boot or probe errors.
 bool wakeSharedV4l2Isp(const std::string& rgb_device_path, int timeout_ms = 2000);
+
+struct UsbDeviceIds {
+  uint32_t busnum = 0;
+  uint32_t devnum = 0;
+  bool operator==(const UsbDeviceIds&) const = default;
+};
+
+// Resolves a V4L2 video minor to its parent USB Video Class (0x0e) device's
+// (busnum, devnum) via sysfs, rejecting hubs (0x09) and non-UVC devices.
+std::optional<UsbDeviceIds> resolveUsbVideoDeviceFromSysfs(const std::string& sysfs_root,
+                                                           unsigned int video_minor);
+
+// Opt-in Tier-2 failsafe: when running as root, pins `v4l2_device_path`,
+// verifies it belongs to a USB Video Class device via sysfs, enforces a
+// per-device cooldown, issues USBDEVFS_RESET on `/dev/bus/usb/<bus>/<dev>`,
+// and waits boundedly for `v4l2_device_path` to reappear as a V4L2 node.
+bool resetUsbCameraDevice(
+    const std::string& v4l2_device_path,
+    std::chrono::milliseconds reenum_timeout = std::chrono::milliseconds(2500),
+    const std::atomic<bool>* cancel_signal = nullptr);
 
 }  // namespace biopass

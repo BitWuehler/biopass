@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -41,6 +42,10 @@ bool shareLibcameraCamera(const std::optional<std::string>& main_path, const std
 // Briefly streams uncompressed frames on a paired RGB node to wake a stalled
 // dual-stream UVC ISP before reopening its IR node.
 bool wakeSharedCameraIsp(const std::string& rgb_device_path, int timeout_ms = 2000);
+// Opt-in Tier-2 failsafe: issues a bounded USBDEVFS_RESET on the UVC camera
+// backing `device_path` when running as root.
+bool resetCameraUsbDevice(const std::string& device_path,
+                          const std::atomic<bool>* cancel_signal = nullptr);
 ImageRGB captureImageByIRCamera(const std::string& device_path,
                                 int warmup_frames = kIrCaptureWarmupFrames,
                                 int capture_timeout_ms = kIrCaptureTimeoutMs);

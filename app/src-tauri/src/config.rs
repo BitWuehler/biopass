@@ -54,6 +54,9 @@ pub struct FaceMethodConfig {
     pub enable: bool,
     pub retries: u32,
     pub retry_delay: u32,
+    /// Opt-in Tier-2 failsafe: issue a bounded USBDEVFS_RESET during privileged
+    /// login when V4L2 recovery still receives 0 frames.
+    pub usb_reset_on_stall: bool,
     pub camera: Option<String>,
     /// Tried in order. Empty means `camera` + `anti_spoofing.ir_camera`
     /// (pickCameraProfile in auth/core/camera_profile.h).
@@ -164,6 +167,7 @@ fn get_default_config() -> BiopassConfig {
                 enable: true,
                 retries: 5,
                 retry_delay: 200,
+                usb_reset_on_stall: false,
                 camera: None,
                 camera_profiles: Vec::new(),
                 detection: DetectionConfig {

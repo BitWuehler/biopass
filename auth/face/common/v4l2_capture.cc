@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <libcamera/formats.h>
 #include <libcamera/geometry.h>
+#include <linux/usbdevice_fs.h>
 #include <linux/videodev2.h>
 #include <poll.h>
 #include <spdlog/spdlog.h>
@@ -13,14 +14,20 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
 
+#include "auth_deadline.h"
 #include "capture_loop.h"
 #include "capture_policy.h"
 #include "pixel_convert.h"
@@ -33,6 +40,9 @@ constexpr uint32_t kBufferCount = 4;
 // VIDEO_MAJOR in the kernel: /dev/video*, also v4l-subdev/vbi/radio (which
 // QUERYCAP then rejects).
 constexpr unsigned int kVideoMajor = 81;
+// USB_DEVICE_MAJOR in the kernel: /dev/bus/usb/<bus>/<dev>.
+constexpr unsigned int kUsbDeviceMajor = 189;
+constexpr time_t kUsbResetCooldownSeconds = 30;
 constexpr uint32_t kMaxEnumEntries = 256;
 // Bounded retry budget for transient EBUSY (e.g. PipeWire/WirePlumber probing
 // a hot-plugged camera or another process releasing the node).
@@ -707,6 +717,247 @@ bool wakeSharedV4l2Isp(const std::string& rgb_device_path, int timeout_ms) {
   const ImageRGB frame = session->capture();
   session->close();
   return !frame.empty();
+}
+
+namespace {
+
+std::optional<std::string> readTrimmedSysfsFile(const std::filesystem::path& path) {
+  std::ifstream in(path);
+  if (!in.is_open()) {
+    return std::nullopt;
+  }
+  std::string line;
+  if (!std::getline(in, line)) {
+    return std::nullopt;
+  }
+  while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) {
+    line.pop_back();
+  }
+  size_t start = 0;
+  while (start < line.size() && std::isspace(static_cast<unsigned char>(line[start]))) {
+    ++start;
+  }
+  return line.substr(start);
+}
+
+std::optional<uint32_t> parseBoundedUint(const std::string& text, uint32_t min_val,
+                                         uint32_t max_val) {
+  if (text.empty()) {
+    return std::nullopt;
+  }
+  uint32_t value = 0;
+  for (const char ch : text) {
+    if (ch < '0' || ch > '9') {
+      return std::nullopt;
+    }
+    const uint32_t digit = static_cast<uint32_t>(ch - '0');
+    if (value > (max_val - digit) / 10) {
+      return std::nullopt;
+    }
+    value = value * 10 + digit;
+  }
+  if (value < min_val || value > max_val) {
+    return std::nullopt;
+  }
+  return value;
+}
+
+bool hexByteEquals(const std::string& text, const char* expected_lower) {
+  if (text.size() != 2) {
+    return false;
+  }
+  return std::tolower(static_cast<unsigned char>(text[0])) == expected_lower[0] &&
+         std::tolower(static_cast<unsigned char>(text[1])) == expected_lower[1];
+}
+
+bool pathWithinRoot(const std::filesystem::path& root, const std::filesystem::path& candidate) {
+  auto r_it = root.begin();
+  auto c_it = candidate.begin();
+  for (; r_it != root.end(); ++r_it, ++c_it) {
+    if (c_it == candidate.end() || *r_it != *c_it) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Root-only cooldown stamp under /run/biopass so a permanently broken camera
+// cannot reset-loop across consecutive login retries.
+bool claimUsbResetCooldown(const UsbDeviceIds& ids) {
+  constexpr const char* kRunDir = "/run/biopass";
+  if (::mkdir(kRunDir, 0700) != 0 && errno != EEXIST) {
+    return true;  // Read-only or unavailable /run: fall back to in-session bound.
+  }
+  struct stat dir_st{};
+  if (::lstat(kRunDir, &dir_st) != 0 || !S_ISDIR(dir_st.st_mode) || dir_st.st_uid != 0) {
+    return true;
+  }
+
+  char stamp_path[128];
+  std::snprintf(stamp_path, sizeof(stamp_path), "%s/usb-reset-%03u-%03u", kRunDir, ids.busnum,
+                ids.devnum);
+  const int fd = ::open(stamp_path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (fd < 0) {
+    return true;
+  }
+  struct stat st{};
+  bool allowed = true;
+  if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == 0 && st.st_size > 0) {
+    const time_t now = std::time(nullptr);
+    if (st.st_mtime <= now && (now - st.st_mtime) < kUsbResetCooldownSeconds) {
+      allowed = false;
+    }
+  }
+  if (allowed) {
+    const char marker = '1';
+    if (::pwrite(fd, &marker, 1, 0) < 0) {
+      spdlog::debug("FaceAuth: Could not update USB reset cooldown stamp '{}'", stamp_path);
+    }
+    ::futimens(fd, nullptr);
+  }
+  ::close(fd);
+  return allowed;
+}
+
+}  // namespace
+
+std::optional<UsbDeviceIds> resolveUsbVideoDeviceFromSysfs(const std::string& sysfs_root,
+                                                           unsigned int video_minor) {
+  std::error_code ec;
+  const std::filesystem::path canonical_root = std::filesystem::canonical(sysfs_root, ec);
+  if (ec) {
+    return std::nullopt;
+  }
+  const std::filesystem::path iface_link =
+      canonical_root / "dev" / "char" /
+      (std::to_string(kVideoMajor) + ":" + std::to_string(video_minor)) / "device";
+  const std::filesystem::path iface_dir = std::filesystem::canonical(iface_link, ec);
+  if (ec || !pathWithinRoot(canonical_root, iface_dir)) {
+    return std::nullopt;
+  }
+
+  // Require USB Video Class (0x0e) on the video interface so we never reset a
+  // non-video USB device.
+  const auto iface_class = readTrimmedSysfsFile(iface_dir / "bInterfaceClass");
+  if (!iface_class || !hexByteEquals(*iface_class, "0e")) {
+    return std::nullopt;
+  }
+
+  const std::filesystem::path usb_dev_dir = iface_dir.parent_path();
+  if (usb_dev_dir.empty() || !pathWithinRoot(canonical_root, usb_dev_dir)) {
+    return std::nullopt;
+  }
+
+  // Never reset a USB hub (device class 0x09).
+  const auto dev_class = readTrimmedSysfsFile(usb_dev_dir / "bDeviceClass");
+  if (dev_class && hexByteEquals(*dev_class, "09")) {
+    return std::nullopt;
+  }
+
+  const auto bus_text = readTrimmedSysfsFile(usb_dev_dir / "busnum");
+  const auto dev_text = readTrimmedSysfsFile(usb_dev_dir / "devnum");
+  if (!bus_text || !dev_text) {
+    return std::nullopt;
+  }
+  const auto busnum = parseBoundedUint(*bus_text, 1, 255);
+  const auto devnum = parseBoundedUint(*dev_text, 1, 127);
+  if (!busnum || !devnum) {
+    return std::nullopt;
+  }
+  return UsbDeviceIds{*busnum, *devnum};
+}
+
+bool resetUsbCameraDevice(const std::string& v4l2_device_path,
+                          std::chrono::milliseconds reenum_timeout,
+                          const std::atomic<bool>* cancel_signal) {
+  if (v4l2_device_path.empty()) {
+    return false;
+  }
+  if (::geteuid() != 0) {
+    spdlog::info("FaceAuth: Skipping USB reset for '{}' (requires root privileges)",
+                 v4l2_device_path);
+    return false;
+  }
+  if (cancel_signal != nullptr && cancel_signal->load()) {
+    return false;
+  }
+
+  const int path_fd = ::open(v4l2_device_path.c_str(), O_PATH | O_CLOEXEC);
+  if (path_fd < 0) {
+    spdlog::warn("FaceAuth: Cannot pin '{}' for USB reset: {}", v4l2_device_path,
+                 std::strerror(errno));
+    return false;
+  }
+  struct stat path_st{};
+  const bool is_video =
+      ::fstat(path_fd, &path_st) == 0 && isVideoCharDevice(path_st.st_mode, path_st.st_rdev);
+  ::close(path_fd);
+  if (!is_video) {
+    spdlog::warn("FaceAuth: Refusing USB reset for non-V4L2 path '{}'", v4l2_device_path);
+    return false;
+  }
+
+  const auto ids = resolveUsbVideoDeviceFromSysfs("/sys", minor(path_st.st_rdev));
+  if (!ids) {
+    spdlog::warn("FaceAuth: '{}' did not resolve to a USB Video Class device; skipping USB reset",
+                 v4l2_device_path);
+    return false;
+  }
+  if (!claimUsbResetCooldown(*ids)) {
+    spdlog::info("FaceAuth: USB reset cooldown active for bus {:03d} dev {:03d}; skipping",
+                 ids->busnum, ids->devnum);
+    return false;
+  }
+
+  char usb_node[64];
+  std::snprintf(usb_node, sizeof(usb_node), "/dev/bus/usb/%03u/%03u", ids->busnum, ids->devnum);
+  const int usb_fd = ::open(usb_node, O_WRONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+  if (usb_fd < 0) {
+    spdlog::warn("FaceAuth: Failed to open '{}' for USB reset: {}", usb_node, std::strerror(errno));
+    return false;
+  }
+  struct stat usb_st{};
+  const unsigned int expected_minor = (ids->busnum - 1u) * 128u + (ids->devnum - 1u);
+  if (::fstat(usb_fd, &usb_st) != 0 || !S_ISCHR(usb_st.st_mode) ||
+      major(usb_st.st_rdev) != kUsbDeviceMajor || minor(usb_st.st_rdev) != expected_minor) {
+    spdlog::warn("FaceAuth: Refusing USB reset on unexpected device node '{}'", usb_node);
+    ::close(usb_fd);
+    return false;
+  }
+
+  spdlog::warn("FaceAuth: Issuing opt-in USBDEVFS_RESET on '{}' (from '{}')", usb_node,
+               v4l2_device_path);
+  const int rc = xioctl(usb_fd, USBDEVFS_RESET, nullptr);
+  const int reset_errno = errno;
+  ::close(usb_fd);
+  if (rc < 0) {
+    spdlog::warn("FaceAuth: USBDEVFS_RESET on '{}' failed: {}", usb_node,
+                 std::strerror(reset_errno));
+    return false;
+  }
+
+  // Wait briefly for the driver to unbind/rebind, then poll until the V4L2 node
+  // (or its stable by-id/by-path symlink) is ready again.
+  const auto deadline = std::chrono::steady_clock::now() + reenum_timeout;
+  if (!sleepUnlessCancelled(std::chrono::milliseconds(250), cancel_signal)) {
+    return false;
+  }
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (cancel_signal != nullptr && cancel_signal->load()) {
+      return false;
+    }
+    struct stat node_st{};
+    if (::stat(v4l2_device_path.c_str(), &node_st) == 0 &&
+        isVideoCharDevice(node_st.st_mode, node_st.st_rdev)) {
+      return true;
+    }
+    if (!sleepUnlessCancelled(std::chrono::milliseconds(100), cancel_signal)) {
+      return false;
+    }
+  }
+  spdlog::warn("FaceAuth: Timed out waiting for '{}' to reappear after USB reset",
+               v4l2_device_path);
+  return false;
 }
 
 }  // namespace biopass

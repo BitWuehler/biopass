@@ -2,6 +2,8 @@ import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { useFormContext, useWatch } from "react-hook-form";
 import { CONFIG_LIMITS } from "@/bindings";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import type { BiopassConfig } from "@/types/config";
 import { FIELD_UPDATE } from "../fieldUpdate";
 import { Threshold } from "../methods/shared/Threshold";
@@ -108,6 +110,31 @@ export function AdvancedSection() {
               {message}
             </p>
           ))}
+          <div className="flex items-center justify-between p-3 rounded-lg border border-border bg-background/50">
+            <div className="grid gap-0.5 pr-4">
+              <Label
+                htmlFor="usb-reset-on-stall"
+                className="text-sm font-medium"
+              >
+                Reset USB Camera on Stall
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                When V4L2 recovery still receives no frames, issue a bounded USB
+                device reset during privileged login (opt-in, requires root).
+              </p>
+            </div>
+            <Switch
+              id="usb-reset-on-stall"
+              checked={face.usb_reset_on_stall}
+              onCheckedChange={(checked) =>
+                setValue(
+                  "methods.face.usb_reset_on_stall",
+                  checked,
+                  FIELD_UPDATE,
+                )
+              }
+            />
+          </div>
         </div>
       )}
     </div>

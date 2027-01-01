@@ -76,6 +76,7 @@ export const biopassConfigSchema = z.object({
         ),
         retries: intSchema("Max retries", limits.face_retries),
         retry_delay: intSchema("Retry delay", limits.retry_delay_ms, " ms"),
+        usb_reset_on_stall: z.boolean(),
         detection: z.object({
           model_id: z.string(),
           threshold: thresholdSchema,

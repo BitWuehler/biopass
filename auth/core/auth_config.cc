@@ -216,6 +216,7 @@ void parseFace(const YAML::Node& f, FaceMethodConfig& out) {
   readIf(f, "enable", out.enable);
   readIf(f, "retries", out.retries);
   readIf(f, "retry_delay", out.retry_delay);
+  readStrictBool(f, "usb_reset_on_stall", out.usb_reset_on_stall);
   if (f["detection"]) {
     readIf(f["detection"], "model_id", out.detection.model_id);
     readIf(f["detection"], "threshold", out.detection.threshold);

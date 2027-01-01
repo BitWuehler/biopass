@@ -13,6 +13,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -367,6 +369,55 @@ void testRecoveryHelpers() {
          "wakeSharedV4l2Isp: streams uncompressed YUYV frames excluding MJPEG");
   expect(g_stream.dequeued == 2 && g_path_fd == -1 && g_capture_fd == -1,
          "wakeSharedV4l2Isp: reads warmup + 1 sample and closes descriptors");
+
+  // resolveUsbVideoDeviceFromSysfs validates UVC interface class (0x0e), rejects hubs & non-UVC.
+  char sys_template[] = "/tmp/biopass-sysfs-XXXXXX";
+  const char* sys_dir = mkdtemp(sys_template);
+  expect(sys_dir != nullptr, "sysfs usb test: create temp root");
+  if (sys_dir != nullptr) {
+    namespace fs = std::filesystem;
+    const fs::path root(sys_dir);
+    auto writeText = [](const fs::path& p, const std::string& content) {
+      fs::create_directories(p.parent_path());
+      std::ofstream out(p);
+      out << content << "\n";
+    };
+
+    const fs::path uvc_dev = root / "devices" / "usb6" / "6-1.1";
+    const fs::path uvc_iface = uvc_dev / "6-1.1:1.0";
+    writeText(uvc_dev / "busnum", "6");
+    writeText(uvc_dev / "devnum", "4");
+    writeText(uvc_dev / "bDeviceClass", "ef");
+    writeText(uvc_iface / "bInterfaceClass", "0e");
+    fs::create_directories(root / "dev" / "char" / "81:2");
+    fs::create_symlink(uvc_iface, root / "dev" / "char" / "81:2" / "device");
+
+    const auto uvc_ids = biopass::resolveUsbVideoDeviceFromSysfs(sys_dir, 2);
+    expect(uvc_ids && *uvc_ids == biopass::UsbDeviceIds{6, 4},
+           "resolveUsbVideoDeviceFromSysfs: resolves UVC camera busnum/devnum");
+
+    // Non-UVC device (mass storage 0x08) must be rejected.
+    const fs::path storage_iface = uvc_dev / "6-1.1:1.2";
+    writeText(storage_iface / "bInterfaceClass", "08");
+    fs::create_directories(root / "dev" / "char" / "81:3");
+    fs::create_symlink(storage_iface, root / "dev" / "char" / "81:3" / "device");
+    expect(!biopass::resolveUsbVideoDeviceFromSysfs(sys_dir, 3),
+           "resolveUsbVideoDeviceFromSysfs: rejects non-UVC interface class");
+
+    // USB hub (bDeviceClass 0x09) must be rejected.
+    const fs::path hub_dev = root / "devices" / "usb6" / "6-1";
+    const fs::path hub_iface = hub_dev / "6-1:1.0";
+    writeText(hub_dev / "busnum", "6");
+    writeText(hub_dev / "devnum", "2");
+    writeText(hub_dev / "bDeviceClass", "09");
+    writeText(hub_iface / "bInterfaceClass", "0e");
+    fs::create_directories(root / "dev" / "char" / "81:4");
+    fs::create_symlink(hub_iface, root / "dev" / "char" / "81:4" / "device");
+    expect(!biopass::resolveUsbVideoDeviceFromSysfs(sys_dir, 4),
+           "resolveUsbVideoDeviceFromSysfs: rejects USB hubs");
+
+    fs::remove_all(root);
+  }
 }
 
 }  // namespace

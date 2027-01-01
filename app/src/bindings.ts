@@ -239,6 +239,11 @@ export type FaceMethodConfig_Deserialize = {
 	enable?: boolean,
 	retries?: number,
 	retry_delay?: number,
+	/**
+	 *  Opt-in Tier-2 failsafe: issue a bounded USBDEVFS_RESET during privileged
+	 *  login when V4L2 recovery still receives 0 frames.
+	 */
+	usb_reset_on_stall?: boolean,
 	camera?: string | null,
 	/**
 	 *  Tried in order. Empty means `camera` + `anti_spoofing.ir_camera`
@@ -254,6 +259,11 @@ export type FaceMethodConfig_Serialize = {
 	enable: boolean,
 	retries: number,
 	retry_delay: number,
+	/**
+	 *  Opt-in Tier-2 failsafe: issue a bounded USBDEVFS_RESET during privileged
+	 *  login when V4L2 recovery still receives 0 frames.
+	 */
+	usb_reset_on_stall: boolean,
 	camera: string | null,
 	/**
 	 *  Tried in order. Empty means `camera` + `anti_spoofing.ir_camera`
